@@ -97,6 +97,26 @@ func TestSphericalContainmentRejectsAntipodalInterior(t *testing.T) {
 	}
 }
 
+func TestIndexedSphericalRingsMatchDirectQueries(test *testing.T) {
+	for _, center := range []GeoPoint{{}, {Longitude: 179, Latitude: 70}, {Latitude: -90}} {
+		polygon := SphericalCircle(center, 12, 48)
+		points := []GeoPoint{center, {Longitude: NormalizeLongitude(center.Longitude + 180), Latitude: -center.Latitude}}
+		for index, point := range polygon {
+			midpoint := InterpolateGreatCircle(point, polygon[(index+1)%len(polygon)], 0.5)
+			points = append(points, point, midpoint, GeoPoint{Longitude: NormalizeLongitude(point.Longitude + 180), Latitude: -point.Latitude})
+		}
+		closed := append(append([]GeoPoint(nil), polygon...), polygon[0])
+		for _, ring := range [][]GeoPoint{polygon, closed, closed[:2], nil} {
+			indexed := indexSphericalRing(ring)
+			for _, point := range points {
+				if indexed.contains(geoPointVector(point)) != sphericalPolygonContainsOrTouches(ring, point) {
+					test.Fatalf("center=%+v vertices=%d point=%+v", center, len(ring), point)
+				}
+			}
+		}
+	}
+}
+
 func TestSphericalCircleRejectsDegenerateRadii(t *testing.T) {
 	center := GeoPoint{Longitude: 10, Latitude: 20}
 	for _, radius := range []float64{0, -1, 180, 181, math.Inf(1), math.NaN()} {

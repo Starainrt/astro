@@ -1,6 +1,7 @@
 package astro
 
 import (
+	"math"
 	"time"
 
 	"github.com/starainrt/astro/basic"
@@ -35,9 +36,13 @@ func UT1FromUTC(date time.Time) time.Time {
 	return basic.UT1FromUTC(date)
 }
 
-// UTCFromUT1 是 UT1FromUTC 的逆 / inverts UT1FromUTC.
+// UTCFromUT1 将 UT1 读数还原为 UTC，换算无效时返回零值 / inverts UT1FromUTC, returning zero on invalid conversion.
 func UTCFromUT1(ut1 time.Time) time.Time {
-	return utcLabel(basic.UT12UTC(basic.Date2JD(ut1.UTC())))
+	jd := basic.UT12UTC(basic.Date2JD(ut1.UTC()))
+	if math.IsNaN(jd) || math.IsInf(jd, 0) {
+		return time.Time{}
+	}
+	return utcLabel(jd)
 }
 
 // TTFromUTC 民用时刻转 TT，按实例的 UTC 时刻取值 / converts a civil instant to TT.

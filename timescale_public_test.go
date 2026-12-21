@@ -41,6 +41,13 @@ func TestTimeScalePublicFacade(t *testing.T) {
 	}
 }
 
+func TestUTCFromUT1InvalidResult(test *testing.T) {
+	label := time.Date(39999, time.December, 15, 12, 0, 0, 0, time.UTC)
+	if got := astro.UTCFromUT1(label); !got.IsZero() {
+		test.Fatalf("invalid Julian date produced %v", got)
+	}
+}
+
 func TestTimeScaleLabelSelection(t *testing.T) {
 	utc := time.Date(2026, 4, 1, 0, 0, 0, 0, time.UTC)
 	if got := astro.LabelIn(astro.TimeScaleUTC, utc); !got.Equal(utc) {

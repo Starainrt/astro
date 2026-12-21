@@ -551,6 +551,22 @@ func TestFromGeoJSONRejectsBadInput(t *testing.T) {
 	}
 }
 
+func TestCoordinateBufferPreservesVariableDimensions(test *testing.T) {
+	coordinates := `[[1,2],[3,4,50],[5,6],[7,8],[9,10],[11,12],[13,14],[15,16],[17,18]]`
+	input := collection(feature("custom", "trace", `{"type":"LineString","coordinates":`+coordinates+`}`, ""))
+	for _, source := range []string{input, strings.ReplaceAll(input, "],[", "], [")} {
+		items := placemarksOfRole(convert(test, source, Options{}), "trace")
+		if len(items) != 1 || items[0].LineString == nil || items[0].LineString.Coordinates != "1,2 3,4 5,6 7,8 9,10 11,12 13,14 15,16 17,18" {
+			test.Fatalf("unexpected line: %+v", items)
+		}
+	}
+	for _, invalid := range []string{`[3]`, `[]`, `[3,"bad"]`, `[3,null]`, `[null,4]`} {
+		if _, err := FromGeoJSON([]byte(strings.Replace(input, "[3,4,50]", invalid, 1)), Options{}); err == nil {
+			test.Fatalf("accepted invalid position %s", invalid)
+		}
+	}
+}
+
 func TestGeometryCollectionBecomesMultiGeometry(t *testing.T) {
 	input := collection(feature("lunar-occultation", "occultation-band",
 		`{"type":"GeometryCollection","geometries":[`+
@@ -1336,6 +1352,145 @@ func TestMergedMixedStepAndSparseSolarFootprintsStayContinuous(t *testing.T) {
 		if shadows[index].TimeSpan.End != nextBegin {
 			t.Fatalf("gap between sparse shadow[%d] (%+v) and shadow[%d] (%q)",
 				index, shadows[index].TimeSpan, index+1, nextBegin)
+		}
+	}
+}
+
+func TestNegativeYearSolarEclipseKML(t *testing.T) {
+	date := time.Date(-1999, time.June, 11, 0, 0, 0, 0, time.UTC)
+	partial, ok := eclipse.SolarEclipsePartialFootprints(date, eclipse.SolarEclipsePartialFootprintOptions{
+		Step: 30 * time.Minute, BoundaryPoints: 24, DisableRiseSet: true,
+	})
+	if !ok || len(partial.Footprints) < 2 {
+		t.Fatal("expected -1999-06-11 solar eclipse footprints")
+	}
+	data, err := geojson.MarshalSolarEclipse(partial, nil)
+	if err != nil {
+		t.Fatalf("MarshalSolarEclipse: %v", err)
+	}
+	root := convert(t, string(data), Options{})
+	if root.Document.TimeSpan == nil || !strings.HasPrefix(root.Document.TimeSpan.Begin, "-1999-06-11T") {
+		t.Fatalf("Document/TimeSpan=%+v, want -1999-06-11", root.Document.TimeSpan)
+	}
+	footprints := placemarksOfRole(root, "partial-footprint")
+	if len(footprints) < 2 || footprints[0].TimeSpan == nil {
+		t.Fatalf("expected chained BCE partial-footprint TimeSpan, got %d items", len(footprints))
+	}
+	staticRoot := convert(t, string(data), Options{NoTimes: true})
+	if staticRoot.Document.TimeSpan != nil {
+		t.Fatalf("NoTimes BCE KML should omit Document/TimeSpan: %+v", staticRoot.Document.TimeSpan)
+	}
+	bad := collection(feature("solar-eclipse", "greatest", `{"type":"Point","coordinates":[0,0]}`, `"time":"-0100-02-29T00:00:00Z"`))
+	if _, err := FromGeoJSON([]byte(bad), Options{}); err == nil {
+		t.Fatal("expected invalid BCE leap day -0100-02-29 to fail")
+	}
+}
+
+func TestExtendedYearExplicitOffsetIgnoresLocalZone(test *testing.T) {
+	berlin, err := time.LoadLocation("Europe/Berlin")
+	if err != nil {
+		test.Skip(err)
+	}
+	previous := time.Local
+	time.Local = berlin
+	defer func() { time.Local = previous }()
+	for _, sample := range []struct{ input, want string }{
+		{"-0400-02-29T00:15:00.123456789+01:00", "-0400-02-28T23:15:00.123456789Z"},
+		{"-0001-12-31T23:45:00-01:00", "0000-01-01T00:45:00Z"},
+		{"+10000-01-01T00:15:00+01:00", "9999-12-31T23:15:00Z"},
+	} {
+		input := collection(feature("custom", "marker", lineGeometry, `"time":"`+sample.input+`"`))
+		root := convert(test, input, Options{})
+		items := placemarksOfRole(root, "marker")
+		if len(items) != 1 || items[0].TimeStamp == nil || items[0].TimeStamp.When != sample.want {
+			test.Errorf("%s: got %+v, want %s", sample.input, items, sample.want)
+		}
+	}
+}
+
+func TestTimeWindowYearBoundaries(test *testing.T) {
+	for _, sample := range []struct{ event, role, begin, end string }{
+		{"custom", "path", "9999-12-31T23:59:59Z", "10000-01-01T00:00:00Z"},
+		{"satellite-coverage", "ground-track", "0001-01-01T00:00:00Z", "0001-01-01T00:00:01Z"},
+	} {
+		input := collection(feature(sample.event, sample.role, lineGeometry, `"times":[["`+sample.begin+`","`+sample.end+`"]]`))
+		root := convert(test, input, Options{})
+		want := timeSpan{Begin: sample.begin, End: sample.end}
+		if span := root.Document.TimeSpan; span == nil || *span != want {
+			test.Fatalf("%s: document span %v, want %v", sample.role, span, want)
+		}
+		items := placemarksOfRole(root, sample.role)
+		if len(items) != 1 {
+			test.Fatalf("%s: got %d placemarks", sample.role, len(items))
+		}
+		if sample.role == "ground-track" {
+			if items[0].TimeSpan == nil || *items[0].TimeSpan != want || !strings.Contains(root.Document.Name, "0001-01-01") {
+				test.Errorf("ground track span %v, title %q", items[0].TimeSpan, root.Document.Name)
+			}
+		} else if items[0].TimeStamp == nil || items[0].TimeStamp.When != sample.begin {
+			test.Errorf("segment timestamp %v, want %s", items[0].TimeStamp, sample.begin)
+		}
+	}
+}
+
+func TestUT1FootprintEndsAtGoZeroInstant(test *testing.T) {
+	const first = "0000-12-31T23:59:59.999999998Z"
+	const last = "0000-12-31T23:59:59.999999999Z"
+	const end = "0001-01-01T00:00:00Z"
+	input := `{"type":"FeatureCollection","time_scale":"UT1","features":[` +
+		feature("solar-eclipse", "partial-footprint", lineGeometry, `"time":"`+first+`"`) + `,` +
+		feature("solar-eclipse", "partial-footprint", lineGeometry, `"time":"`+last+`","partial_end_on_earth":"`+end+`"`) + `]}`
+	root := convert(test, input, Options{})
+	if span := root.Document.TimeSpan; span == nil || span.Begin != first || span.End != end {
+		test.Fatalf("document span %v, want %s to %s", span, first, end)
+	}
+	items := placemarksOfRole(root, "partial-footprint")
+	if len(items) != 2 || items[0].TimeSpan == nil || items[0].TimeSpan.End != last ||
+		items[1].TimeSpan == nil || items[1].TimeSpan.Begin != last || items[1].TimeSpan.End != end {
+		test.Fatalf("unexpected footprint timeline: %+v", items)
+	}
+}
+
+func TestInvalidExtendedTimesDoNotSilentlyChangeTimeline(test *testing.T) {
+	for _, input := range []string{
+		collection(feature("custom", "marker", lineGeometry, `"time":"999999999999999-01-01T00:00:00Z"`)),
+		collection(feature("custom", "marker", lineGeometry, `"time":"-0001-01-01T00:00:00+24:00"`)),
+		collection(feature("custom", "marker", lineGeometry, `"time":"2026-01-01T00:00:00-00:60"`)),
+		collection(feature("custom", "path", lineGeometry, `"times":[["-0100-02-28T00:00:00Z","-0100-02-29T00:00:00Z"]]`)),
+		collection(feature("solar-eclipse", "partial-footprint", lineGeometry, `"time":"-0100-02-28T23:59:00Z","partial_end_on_earth":"-0100-02-29T00:00:00Z"`)),
+		`{"type":"FeatureCollection","time_scale":"UT1","features":[` + feature("custom", "marker", lineGeometry, `"time":"50000-01-01T00:00:00Z"`) + `]}`,
+	} {
+		if _, err := FromGeoJSON([]byte(input), Options{}); err == nil {
+			test.Errorf("accepted invalid timeline: %s", input)
+		}
+	}
+}
+
+func TestKMLInvalidUT1Result(test *testing.T) {
+	input := `{"type":"FeatureCollection","time_scale":"UT1","features":[` +
+		feature("custom", "marker", lineGeometry, `"time":"39999-12-15T12:00:00Z"`) + `]}`
+	if _, err := FromGeoJSON([]byte(input), Options{}); err == nil {
+		test.Fatal("expected an error for an unrepresentable UTC conversion")
+	}
+}
+
+func TestKMLHiddenLineSegmentBounds(test *testing.T) {
+	valid := feature("solar-eclipse", "center-line", lineGeometry,
+		`"times":[["2026-06-11T12:00:00Z","2026-06-11T12:02:00Z"]]`)
+	merged := feature("solar-eclipse", "center-line",
+		`{"type":"MultiLineString","coordinates":[[[1,2],[1,2]],[[120,30],[121,31]]]}`,
+		`"times":[["1900-06-11T12:00:00Z","1900-06-11T12:00:00Z"],["2026-06-11T12:00:00Z","2026-06-11T12:02:00Z"]]`)
+	for _, options := range []Options{{}, {NoTimes: true}} {
+		want, err := FromGeoJSON([]byte(collection(valid)), options)
+		if err != nil {
+			test.Fatal(err)
+		}
+		got, err := FromGeoJSON([]byte(collection(merged)), options)
+		if err != nil {
+			test.Fatal(err)
+		}
+		if string(got) != string(want) {
+			test.Errorf("hidden segment changed document (NoTimes=%v)", options.NoTimes)
 		}
 	}
 }

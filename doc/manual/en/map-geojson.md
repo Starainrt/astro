@@ -126,6 +126,10 @@ if ok {
 
 `kml.FromGeoJSON(data, options)` works on both library-generated and third-party GeoJSON. `kml.Options` fields include `Name`, `Language` (`"zh"` / `"en"`), `Styles` (override palette by `role` or `"event/role"`), `SkipRoles` (drop heavy layers), `FillContext` (fill neutral context polygons), `NoTimes` (omit time primitives for a static overlay), and `NoLookAt` (omit default `Document/LookAt` camera).
 
+`time`, `times`, and solar eclipse phase endpoints use astronomical year numbering: `0000` means 1 BCE and `-0001` means 2 BCE. Negative years and years with more than four digits (such as `10000`) extend RFC 3339. The converter applies the supplied offset to obtain UTC without changing year numbering. If a viewer's timeline cannot display the date, use `NoTimes: true` for a static overlay.
+
+The document time span covers all samples in each line segment. Ordinary segments use the first sample for their `<TimeStamp>`, while satellite tracks retain per-vertex times and a `<TimeSpan>` for each segment.
+
 Lunar occultation footprints are grouped by `target_type` and `target_id` for playback. To animate a star's successive frames, give it a stable, unique `StarCoordinate.ID`. If `target_id` is missing, not a string, empty, or whitespace-only, each frame keeps its own `<TimeStamp>` without implying visibility between samples.
 
 ## Map Projections

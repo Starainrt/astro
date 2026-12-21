@@ -119,14 +119,8 @@ func sphericalInterpolate(first, second GeoPoint, fraction float64) GeoPoint {
 func sphericalPointOnArc(point, first, second GeoPoint) bool {
 	firstVector := geoPointVector(first)
 	secondVector := geoPointVector(second)
-	pointVector := geoPointVector(point)
 	arc := math.Acos(math.Max(-1, math.Min(1, geoVectorDot(firstVector, secondVector))))
-	if arc <= 1e-14 {
-		return math.Acos(math.Max(-1, math.Min(1, geoVectorDot(firstVector, pointVector)))) <= 1e-9
-	}
-	firstDistance := math.Acos(math.Max(-1, math.Min(1, geoVectorDot(firstVector, pointVector))))
-	secondDistance := math.Acos(math.Max(-1, math.Min(1, geoVectorDot(pointVector, secondVector))))
-	return math.Abs(firstDistance+secondDistance-arc) <= 1e-9
+	return sphericalPointOnArcVectors(geoPointVector(point), firstVector, secondVector, arc)
 }
 
 func sphericalTriangleArea(origin, previous, current geoVector3) float64 {
@@ -160,25 +154,73 @@ func sphericalPolygonContainsOrTouches(polygon []GeoPoint, point GeoPoint) bool 
 	if len(polygon) < 3 {
 		return false
 	}
-	if SameGeoPoint(polygon[0], polygon[len(polygon)-1]) {
-		polygon = polygon[:len(polygon)-1]
+	ring := sphericalRing{points: openGeoRing(polygon)}
+	return ring.contains(geoPointVector(point))
+}
+
+type sphericalRingVertex struct {
+	vector geoVector3
+	arc    float64
+}
+
+type sphericalRing struct {
+	points   []GeoPoint
+	vertices []sphericalRingVertex
+	area     float64
+}
+
+func indexSphericalRing(polygon []GeoPoint) sphericalRing {
+	if len(polygon) < 3 {
+		return sphericalRing{}
 	}
-	target := geoPointVector(point)
-	angleSum := 0.0
-	area := 0.0
+	polygon = openGeoRing(polygon)
+	ring := sphericalRing{vertices: make([]sphericalRingVertex, len(polygon))}
 	origin := geoPointVector(polygon[0])
+	previous := geoPointVector(polygon[len(polygon)-1])
 	for index, currentPoint := range polygon {
-		previousPoint := polygon[(index+len(polygon)-1)%len(polygon)]
-		if sphericalPointOnArc(point, previousPoint, currentPoint) {
+		current := geoPointVector(currentPoint)
+		arc := math.Acos(math.Max(-1, math.Min(1, geoVectorDot(previous, current))))
+		ring.vertices[index] = sphericalRingVertex{vector: current, arc: arc}
+		ring.area += sphericalTriangleArea(origin, previous, current)
+		previous = current
+	}
+	return ring
+}
+
+func sphericalTangent(vector, target geoVector3) (geoVector3, bool) {
+	return geoVectorNormalize(geoVectorAdd(vector, geoVectorScale(target, -geoVectorDot(vector, target))))
+}
+
+func (ring sphericalRing) contains(target geoVector3) bool {
+	count := len(ring.vertices)
+	if count == 0 && len(ring.points) == 0 {
+		return false
+	}
+	angleSum := 0.0
+	area := ring.area
+	var origin, previous geoVector3
+	if ring.vertices == nil {
+		count = len(ring.points)
+		origin = geoPointVector(ring.points[0])
+		previous = geoPointVector(ring.points[count-1])
+	} else {
+		previous = ring.vertices[count-1].vector
+	}
+	previousTangent, previousOK := sphericalTangent(previous, target)
+	for index := 0; index < count; index++ {
+		var current geoVector3
+		var arc float64
+		if ring.vertices == nil {
+			current = geoPointVector(ring.points[index])
+			arc = math.Acos(math.Max(-1, math.Min(1, geoVectorDot(previous, current))))
+			area += sphericalTriangleArea(origin, previous, current)
+		} else {
+			current, arc = ring.vertices[index].vector, ring.vertices[index].arc
+		}
+		if sphericalPointOnArcVectors(target, previous, current, arc) {
 			return true
 		}
-		previous := geoPointVector(previousPoint)
-		current := geoPointVector(currentPoint)
-		area += sphericalTriangleArea(origin, previous, current)
-		previousTangent := geoVectorAdd(previous, geoVectorScale(target, -geoVectorDot(previous, target)))
-		currentTangent := geoVectorAdd(current, geoVectorScale(target, -geoVectorDot(current, target)))
-		previousTangent, previousOK := geoVectorNormalize(previousTangent)
-		currentTangent, currentOK := geoVectorNormalize(currentTangent)
+		currentTangent, currentOK := sphericalTangent(current, target)
 		if !previousOK || !currentOK {
 			// A vertex and its antipode both have no tangent. Only the vertex
 			// belongs to the ring; acos roundoff can miss it in the arc check.
@@ -187,6 +229,7 @@ func sphericalPolygonContainsOrTouches(polygon []GeoPoint, point GeoPoint) bool 
 		}
 		cross := geoVectorCross(previousTangent, currentTangent)
 		angleSum += math.Atan2(geoVectorDot(target, cross), geoVectorDot(previousTangent, currentTangent))
+		previous, previousTangent, previousOK = current, currentTangent, currentOK
 	}
 	// Tangent winding has opposite signs inside the polygon and its antipodal
 	// image. Match the signed minor area instead of accepting both images.
@@ -285,6 +328,7 @@ func visitSphericalPathProbes(
 
 type sphericalPolygonContainment struct {
 	polygons  [][]GeoPoint
+	rings     []sphericalRing
 	projected []polygonUnionRing
 	center    geoVector3
 	xAxis     geoVector3
@@ -292,6 +336,17 @@ type sphericalPolygonContainment struct {
 }
 
 func newSphericalPolygonContainment(polygons [][]GeoPoint) sphericalPolygonContainment {
+	result := projectedPolygonContainment(polygons)
+	if len(result.projected) == 0 {
+		result.rings = make([]sphericalRing, len(polygons))
+		for index, polygon := range polygons {
+			result.rings[index] = indexSphericalRing(polygon)
+		}
+	}
+	return result
+}
+
+func projectedPolygonContainment(polygons [][]GeoPoint) sphericalPolygonContainment {
 	result := sphericalPolygonContainment{polygons: polygons}
 	center := geoVector3{}
 	for _, polygon := range polygons {
@@ -359,8 +414,9 @@ func (containment sphericalPolygonContainment) contains(point GeoPoint) bool {
 		// horizon cannot be inside and must not use antipodal tangent winding.
 		return false
 	}
-	for _, polygon := range containment.polygons {
-		if sphericalPolygonContainsOrTouches(polygon, point) {
+	target := geoPointVector(point)
+	for _, ring := range containment.rings {
+		if ring.contains(target) {
 			return true
 		}
 	}

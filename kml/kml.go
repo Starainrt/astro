@@ -13,6 +13,7 @@
 package kml
 
 import (
+	"bytes"
 	"encoding/json"
 	"encoding/xml"
 	"fmt"
@@ -141,11 +142,46 @@ type placemark struct {
 
 type timeStamp struct {
 	When string `xml:"when"`
+	at   time.Time
+}
+
+func newTimeStamp(at time.Time) *timeStamp {
+	return &timeStamp{When: at.Format(time.RFC3339Nano), at: at}
 }
 
 type timeSpan struct {
 	Begin string `xml:"begin"`
 	End   string `xml:"end"`
+}
+
+type timeWindow struct {
+	earliest time.Time
+	latest   time.Time
+	set      bool
+}
+
+func (window *timeWindow) include(at time.Time) {
+	if !window.set || at.Before(window.earliest) {
+		window.earliest = at
+	}
+	if !window.set || at.After(window.latest) {
+		window.latest = at
+	}
+	window.set = true
+}
+
+func (window *timeWindow) merge(other timeWindow) {
+	if other.set {
+		window.include(other.earliest)
+		window.include(other.latest)
+	}
+}
+
+func (window timeWindow) span() *timeSpan {
+	if !window.set {
+		return nil
+	}
+	return &timeSpan{Begin: window.earliest.Format(time.RFC3339Nano), End: window.latest.Format(time.RFC3339Nano)}
 }
 
 // 字段顺序就是 KML 2.2 的 LookAt sequence（heading、tilt、range），顺序错了严格客户端与 XSD 校验会拒绝整个 LookAt。
@@ -266,8 +302,9 @@ type element struct {
 	kind  string
 	point []float64
 	line  [][]float64
+	parts [][][]float64
 	rings [][][]float64
-	when  string
+	when  *timeStamp
 	times []string
 	span  *timeSpan
 }
@@ -291,22 +328,21 @@ func FromGeoJSON(data []byte, options Options) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	body, err := xml.Marshal(kmlRoot{Xmlns: namespace, Document: *built})
-	if err != nil {
+	var body bytes.Buffer
+	body.WriteString(xml.Header)
+	if err := xml.NewEncoder(&body).Encode(kmlRoot{Xmlns: namespace, Document: *built}); err != nil {
 		return nil, fmt.Errorf("kml: encode: %w", err)
 	}
-	return append([]byte(xml.Header), body...), nil
+	return body.Bytes(), nil
 }
 
 type preparedFeature struct {
-	event    string
-	role     string
-	props    map[string]interface{}
-	groups   [][]element
-	polygon  bool
-	timed    bool
-	earliest time.Time
-	latest   time.Time
+	event   string
+	role    string
+	props   map[string]interface{}
+	groups  [][]element
+	polygon bool
+	window  timeWindow
 }
 
 func buildDocument(collection *rawCollection, options Options) (*document, error) {
@@ -316,7 +352,7 @@ func buildDocument(collection *rawCollection, options Options) (*document, error
 	}
 	features := make([]preparedFeature, 0, len(collection.Features))
 	for index := range collection.Features {
-		prepared, err := prepareFeature(collection.Features[index], collection.TimeScale)
+		prepared, err := prepareFeature(collection.Features[index], collection.TimeScale, options.NoTimes)
 		if err != nil {
 			return nil, fmt.Errorf("kml: feature %d: %w", index, err)
 		}
@@ -365,8 +401,15 @@ func buildDocument(collection *rawCollection, options Options) (*document, error
 		return id
 	}
 	var lookAtGroups []roleGeometry
-	var earliest, latest time.Time
-	phaseEnds := collectFootprintPhaseEnds(features, collection.TimeScale)
+	var window timeWindow
+	var phaseEnds map[footprintPhaseKey][]time.Time
+	if !options.NoTimes {
+		var err error
+		phaseEnds, err = collectFootprintPhaseEnds(features, collection.TimeScale)
+		if err != nil {
+			return nil, err
+		}
+	}
 	drawn := 0
 	for _, feature := range kept {
 		ref := styleRef{event: feature.event, role: feature.role}
@@ -384,12 +427,7 @@ func buildDocument(collection *rawCollection, options Options) (*document, error
 		if feature.polygon {
 			polygonal[ref] = true
 		}
-		if !feature.earliest.IsZero() && (earliest.IsZero() || feature.earliest.Before(earliest)) {
-			earliest = feature.earliest
-		}
-		if !feature.latest.IsZero() && (latest.IsZero() || feature.latest.After(latest)) {
-			latest = feature.latest
-		}
+		window.merge(feature.window)
 		if _, ok := folderKeys[ref]; !ok {
 			folderOrder = append(folderOrder, ref)
 		}
@@ -411,12 +449,7 @@ func buildDocument(collection *rawCollection, options Options) (*document, error
 		}
 		items := folderKeys[ref]
 		if !options.NoTimes && animatedFootprintRole(ref.event, ref.role) {
-			chainFootprintTimeSpans(items, ref.event, ref.role, phaseEnds)
-			for _, item := range items {
-				if item.TimeSpan != nil {
-					latest = maxTime(latest, item.TimeSpan.End)
-				}
-			}
+			chainFootprintTimeSpans(items, ref.event, ref.role, phaseEnds, &window)
 		}
 		built.Folders = append(built.Folders, folder{Name: name, Placemarks: items})
 	}
@@ -449,22 +482,19 @@ func buildDocument(collection *rawCollection, options Options) (*document, error
 	if len(documentEntries) > 0 {
 		built.ExtendedData = &extendedData{Data: sortedDataEntries(documentEntries)}
 	}
-	built.Name = documentName(options, kept, earliest)
+	built.Name = documentName(options, kept, window)
 	built.Description = descriptionText(options, language, collection.TimeScale, eventCount)
 	if !options.NoLookAt {
 		built.LookAt = lookAtFor(lookAtElements(lookAtGroups))
 	}
-	if !options.NoTimes && !earliest.IsZero() && !latest.IsZero() {
+	if !options.NoTimes {
 		// Document 级 TimeSpan 声明整个集合的时间窗口，免得客户端的时间轴默认停在窗口之外把带时间的要素全藏起来。
-		built.TimeSpan = &timeSpan{
-			Begin: earliest.UTC().Format(time.RFC3339Nano),
-			End:   latest.UTC().Format(time.RFC3339Nano),
-		}
+		built.TimeSpan = window.span()
 	}
 	return built, nil
 }
 
-func prepareFeature(feature rawFeature, timeScale string) (*preparedFeature, error) {
+func prepareFeature(feature rawFeature, timeScale string, noTimes bool) (*preparedFeature, error) {
 	props := feature.Properties
 	if props == nil {
 		props = map[string]interface{}{}
@@ -504,23 +534,22 @@ func prepareFeature(feature rawFeature, timeScale string) (*preparedFeature, err
 		}
 		trajectory := satelliteTrajectory(event, role)
 		for index, item := range elements {
-			err := prepared.addTimedLine(item, times[index], timeScale, trajectory)
+			err := prepared.addTimedLine(item, times[index], timeScale, trajectory, noTimes)
 			if err != nil {
 				return nil, fmt.Errorf("line segment %d: %w", index, err)
 			}
 		}
 	case single != "":
-		when, err := normalizeWhen(single, timeScale)
+		at, err := normalizeWhen(single, timeScale)
 		if err != nil {
 			return nil, err
 		}
 		// 一个标量 time 覆盖整组几何：它们进同一个 Placemark，时刻写在它的 TimeStamp 上。
+		when := newTimeStamp(at)
 		for index := range elements {
 			elements[index].when = when
 		}
-		prepared.timed = true
-		prepared.earliest = minTime(prepared.earliest, when)
-		prepared.latest = maxTime(prepared.latest, when)
+		prepared.window.include(at)
 		prepared.groups = append(prepared.groups, elements)
 	default:
 		prepared.groups = append(prepared.groups, elements)
@@ -528,33 +557,43 @@ func prepareFeature(feature rawFeature, timeScale string) (*preparedFeature, err
 	return prepared, nil
 }
 
-func (feature *preparedFeature) addTimedLine(item element, times []string, timeScale string, trajectory bool) error {
-	if !trajectory {
-		times = times[:1]
-	} else if len(times) != len(item.line) {
+func (feature *preparedFeature) addTimedLine(item element, times []string, timeScale string, trajectory, noTimes bool) error {
+	if trajectory && len(times) != len(item.line) {
 		return fmt.Errorf("times do not align with coordinates")
 	}
-	var earliest, latest time.Time
+	var segment timeWindow
 	for vertex, raw := range times {
-		when, err := normalizeWhen(raw, timeScale)
+		if !trajectory && vertex > 0 && raw == times[0] {
+			continue
+		}
+		at, err := normalizeWhen(raw, timeScale)
+		if err != nil {
+			return fmt.Errorf("vertex %d: %w", vertex, err)
+		}
+		segment.include(at)
+		if vertex == 0 {
+			item.when = newTimeStamp(at)
+		} else if trajectory && !noTimes {
+			times[vertex] = at.Format(time.RFC3339Nano)
+		}
+	}
+	if trajectory {
+		item.times = times
+		if !noTimes {
+			times[0] = item.when.When
+			item.span = segment.span()
+		}
+	} else {
+		parts, err := seamCutLine(item.line)
 		if err != nil {
 			return err
 		}
-		times[vertex] = when
-		earliest, latest = minTime(earliest, when), maxTime(latest, when)
+		if len(parts) == 0 {
+			return nil
+		}
+		item.parts = parts
 	}
-	item.when = times[0]
-	if trajectory {
-		item.times = times
-		item.span = &timeSpan{Begin: earliest.Format(time.RFC3339Nano), End: latest.Format(time.RFC3339Nano)}
-	}
-	feature.timed = true
-	if feature.earliest.IsZero() || earliest.Before(feature.earliest) {
-		feature.earliest = earliest
-	}
-	if feature.latest.IsZero() || latest.After(feature.latest) {
-		feature.latest = latest
-	}
+	feature.window.merge(segment)
 	feature.groups = append(feature.groups, []element{item})
 	return nil
 }
@@ -610,43 +649,40 @@ func footprintChainKey(props map[string]interface{}) footprintTarget {
 	return footprintTarget{kind: targetType, id: targetID}
 }
 
-func collectFootprintPhaseEnds(features []preparedFeature, timeScale string) map[footprintPhaseKey][]time.Time {
+func collectFootprintPhaseEnds(features []preparedFeature, timeScale string) (map[footprintPhaseKey][]time.Time, error) {
 	ends := map[footprintPhaseKey][]time.Time{}
 	add := func(event string, target footprintTarget, role string, at time.Time) {
-		if at.IsZero() {
-			return
-		}
 		key := footprintPhaseKey{event: event, target: target, role: role}
-		ends[key] = append(ends[key], at.UTC())
+		ends[key] = append(ends[key], at)
 	}
-	parseEnd := func(raw string) time.Time {
-		normalized, err := normalizeWhen(raw, timeScale)
-		if err != nil {
-			return time.Time{}
-		}
-		parsed, err := time.Parse(time.RFC3339Nano, normalized)
-		if err != nil {
-			return time.Time{}
-		}
-		return parsed.UTC()
-	}
-	for _, feature := range features {
+	for index, feature := range features {
 		target := footprintChainKey(feature.props)
 		switch feature.event {
 		case eventLunarOccultation:
+			if !feature.window.set {
+				continue
+			}
 			switch feature.role {
 			case "end":
-				add(eventLunarOccultation, target, "partial-footprint", feature.latest)
-				add(eventLunarOccultation, target, "occultation-footprint", feature.latest)
+				add(eventLunarOccultation, target, "partial-footprint", feature.window.latest)
+				add(eventLunarOccultation, target, "occultation-footprint", feature.window.latest)
 			case "total-end":
-				add(eventLunarOccultation, target, "total-footprint", feature.latest)
+				add(eventLunarOccultation, target, "total-footprint", feature.window.latest)
 			}
 		case eventSolarEclipse:
-			if raw, ok := feature.props["partial_end_on_earth"].(string); ok && raw != "" {
-				add(eventSolarEclipse, target, "partial-footprint", parseEnd(raw))
-			}
-			if raw, ok := feature.props["central_shadow_end_on_earth"].(string); ok && raw != "" {
-				add(eventSolarEclipse, target, "central-shadow-footprint", parseEnd(raw))
+			for _, phase := range []struct{ property, role string }{
+				{"partial_end_on_earth", "partial-footprint"},
+				{"central_shadow_end_on_earth", "central-shadow-footprint"},
+			} {
+				raw, _ := feature.props[phase.property].(string)
+				if raw == "" {
+					continue
+				}
+				at, err := normalizeWhen(raw, timeScale)
+				if err != nil {
+					return nil, fmt.Errorf("kml: feature %d: %s: %w", index, phase.property, err)
+				}
+				add(eventSolarEclipse, target, phase.role, at)
 			}
 		}
 	}
@@ -660,11 +696,11 @@ func collectFootprintPhaseEnds(features []preparedFeature, timeScale string) map
 		}
 		ends[key] = unique
 	}
-	return ends
+	return ends, nil
 }
 
 // chainFootprintTimeSpans 按事件实例与阶段分组后把逐帧瞬时足迹衔接为相邻 TimeSpan，并用各阶段真实结束时刻收尾。
-func chainFootprintTimeSpans(items []placemark, event, role string, phaseEnds map[footprintPhaseKey][]time.Time) {
+func chainFootprintTimeSpans(items []placemark, event, role string, phaseEnds map[footprintPhaseKey][]time.Time, window *timeWindow) {
 	groups := map[footprintTarget][]int{}
 	for index, item := range items {
 		if item.TimeStamp == nil || item.TimeSpan != nil {
@@ -676,87 +712,68 @@ func chainFootprintTimeSpans(items []placemark, event, role string, phaseEnds ma
 		groups[item.chainKey] = append(groups[item.chainKey], index)
 	}
 	for target, indices := range groups {
-		chainFootprintGroup(items, indices, phaseEnds[footprintPhaseKey{event: event, target: target, role: role}])
+		chainFootprintGroup(items, indices, phaseEnds[footprintPhaseKey{event: event, target: target, role: role}], window)
 	}
 }
 
-func chainFootprintGroup(items []placemark, indices []int, phaseEnds []time.Time) {
+func chainFootprintGroup(items []placemark, indices []int, phaseEnds []time.Time, window *timeWindow) {
 	const maxFootprintChainGap = 6 * time.Hour
-	type stamp struct {
-		raw string
-		at  time.Time
-	}
-	seen := map[string]struct{}{}
-	stamps := make([]stamp, 0, len(indices))
+	spans := make(map[time.Time]*timeSpan, len(indices))
+	stamps := make([]time.Time, 0, len(indices))
 	for _, index := range indices {
-		raw := items[index].TimeStamp.When
-		if _, ok := seen[raw]; ok {
+		at := items[index].TimeStamp.at
+		if _, ok := spans[at]; ok {
 			continue
 		}
-		at, err := time.Parse(time.RFC3339Nano, raw)
-		if err != nil {
+		spans[at] = nil
+		stamps = append(stamps, at)
+	}
+	sort.Slice(stamps, func(left, right int) bool { return stamps[left].Before(stamps[right]) })
+	for index, at := range stamps {
+		for len(phaseEnds) > 0 && phaseEnds[0].Before(at) {
+			phaseEnds = phaseEnds[1:]
+		}
+		if len(phaseEnds) > 0 && phaseEnds[0].Equal(at) {
 			continue
 		}
-		seen[raw] = struct{}{}
-		stamps = append(stamps, stamp{raw: raw, at: at})
-	}
-	if len(stamps) < 2 {
-		return
-	}
-	sort.Slice(stamps, func(i, j int) bool { return stamps[i].at.Before(stamps[j].at) })
-	gaps := make([]time.Duration, len(stamps)-1)
-	for i := 0; i < len(stamps)-1; i++ {
-		gaps[i] = stamps[i+1].at.Sub(stamps[i].at)
-	}
-	maxGap := maxFootprintChainGap
-	nextEnd := make(map[string]string, len(stamps))
-	for i := 0; i < len(stamps); i++ {
-		var phaseEnd time.Time
-		for _, endAt := range phaseEnds {
-			if !endAt.Before(stamps[i].at) {
-				phaseEnd = endAt
-				break
-			}
-		}
-		if !phaseEnd.IsZero() && phaseEnd.Equal(stamps[i].at) {
-			continue
-		}
-		if i < len(stamps)-1 && gaps[i] <= maxGap {
+		var end time.Time
+		switch {
+		case index+1 < len(stamps) && stamps[index+1].Sub(at) <= maxFootprintChainGap:
+			end = stamps[index+1]
 			// 已知阶段终点早于下一帧时优先截断到阶段终点，避免跨过同一目标的阶段边界。
-			if !phaseEnd.IsZero() && phaseEnd.Before(stamps[i+1].at) {
-				nextEnd[stamps[i].raw] = phaseEnd.UTC().Format(time.RFC3339Nano)
-			} else {
-				nextEnd[stamps[i].raw] = stamps[i+1].raw
+			if len(phaseEnds) > 0 && phaseEnds[0].Before(end) {
+				end = phaseEnds[0]
 			}
+		case index > 0 && at.Sub(stamps[index-1]) <= maxFootprintChainGap &&
+			len(phaseEnds) > 0 && phaseEnds[0].Sub(at) <= maxFootprintChainGap:
+			end = phaseEnds[0]
+		default:
 			continue
 		}
-		if i == 0 || gaps[i-1] > maxGap {
-			continue
-		}
-		if !phaseEnd.IsZero() && phaseEnd.Sub(stamps[i].at) <= maxGap && (i == len(stamps)-1 || !phaseEnd.After(stamps[i+1].at)) {
-			nextEnd[stamps[i].raw] = phaseEnd.UTC().Format(time.RFC3339Nano)
-		}
+		spans[at] = &timeSpan{Begin: at.Format(time.RFC3339Nano), End: end.Format(time.RFC3339Nano)}
+		window.include(end)
 	}
 	for _, index := range indices {
-		begin := items[index].TimeStamp.When
-		if end, ok := nextEnd[begin]; ok {
-			items[index].TimeSpan = &timeSpan{Begin: begin, End: end}
+		if span := spans[items[index].TimeStamp.at]; span != nil {
+			items[index].TimeSpan = span
 			items[index].TimeStamp = nil
 		}
 	}
 }
 
 func placemarksFor(feature preparedFeature, styleID string, documentEntries map[string]string, noTimes, filled bool) ([]placemark, error) {
-	entries := encodeProperties(feature.props, true)
-	delete(entries, "times")
+	entries := encodeProperties(feature.props)
 	// 食分线、等时线与日食/月掩星路径线是全过程静态参考线，不写 TimeStamp，避免动态播放时被时间轴隐藏。
 	omitTime := noTimes || alwaysVisibleContour(feature.event, feature.role)
-	if feature.timed && !omitTime {
+	if feature.window.set && !omitTime {
 		// time 已经变成 TimeStamp，不再重复写进 ExtendedData。
 		delete(entries, "time")
 	}
 	placemarks := make([]placemark, 0, len(feature.groups))
 	for _, group := range feature.groups {
+		if len(group) == 0 {
+			continue
+		}
 		var value geometry
 		var err error
 		if filled && feature.event == "satellite-coverage" && feature.role == "night-region" {
@@ -772,16 +789,16 @@ func placemarksFor(feature preparedFeature, styleID string, documentEntries map[
 		}
 		current := placemark{StyleURL: "#" + styleID, chainKey: footprintChainKey(feature.props), geometry: value}
 		var vertexTimes []string
-		if when := uniformWhen(group); when != "" {
+		if when := group[0].when; when != nil {
 			if !omitTime {
 				vertexTimes = group[0].times
 				current.TimeSpan = group[0].span
 				if current.TimeSpan == nil {
-					current.TimeStamp = &timeStamp{When: when}
+					current.TimeStamp = when
 				}
-				current.Name = placemarkName(feature.props, group[0].when)
+				current.Name = placemarkName(feature.props, when.When)
 			} else if !noTimes && alwaysVisibleContour(feature.event, feature.role) {
-				current.Name = placemarkName(feature.props, group[0].when)
+				current.Name = placemarkName(feature.props, when.When)
 			} else if label, ok := feature.props["label"].(string); ok && label != "" {
 				current.Name = label
 			}
@@ -834,39 +851,59 @@ func truncateToSecond(when string) string {
 	return when[:dot] + when[end:]
 }
 
-func normalizeWhen(when, timeScale string) (string, error) {
-	parsed, err := time.Parse(time.RFC3339Nano, when)
-	if err != nil {
-		return "", fmt.Errorf("time %q is not RFC 3339: %w", when, err)
+// parseRFC3339Time 解析 RFC 3339 时间戳，并兼容 Go Format 输出的公元前负年份与超四位扩展年份。
+func parseRFC3339Time(when string) (time.Time, error) {
+	if len(when) >= len("+00:00") {
+		zone := when[len(when)-len("+00:00"):]
+		if (zone[0] == '+' || zone[0] == '-') && (zone[1:3] > "23" || zone[4:] > "59") {
+			return time.Time{}, fmt.Errorf("invalid UTC offset %q", zone)
+		}
 	}
-	if timeScale == "UT1" {
+	if len(when) > 4 && when[4] == '-' {
+		return time.ParseInLocation(time.RFC3339Nano, when, time.UTC)
+	}
+	start := 0
+	if len(when) > 0 && (when[0] == '-' || when[0] == '+') {
+		start = 1
+	}
+	sep := strings.IndexByte(when[start:], '-')
+	if sep < 4 {
+		return time.Time{}, fmt.Errorf("expected at least four year digits")
+	}
+	year, err := strconv.Atoi(when[:start+sep])
+	if err != nil {
+		return time.Time{}, err
+	}
+	proxy := strconv.Itoa(2000 + year%400)
+	parsed, err := time.ParseInLocation(time.RFC3339Nano, proxy+when[start+sep:], time.UTC)
+	if err != nil {
+		if parseErr, ok := err.(*time.ParseError); ok {
+			parseErr.Value = when
+		}
+		return time.Time{}, err
+	}
+	restored := time.Date(year, parsed.Month(), parsed.Day(),
+		parsed.Hour(), parsed.Minute(), parsed.Second(), parsed.Nanosecond(), parsed.Location())
+	if restored.Year() != year {
+		return time.Time{}, fmt.Errorf("year %d is out of range", year)
+	}
+	return restored, nil
+}
+
+func normalizeWhen(when, timeScale string) (time.Time, error) {
+	parsed, err := parseRFC3339Time(when)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("invalid time %q: %w", when, err)
+	}
+	parsed = parsed.UTC()
+	if timeScale == "UT1" && parsed.Year() >= 1972 {
 		// GeoJSON 里的 UT1 标签带 Z 后缀但不等于 UTC，KML 的时间轴必须是 UTC，按同一 ΔT 模型折回。
 		parsed = astro.UTCFromUT1(parsed)
+		if parsed.IsZero() {
+			return time.Time{}, fmt.Errorf("cannot convert UT1 time %q to UTC", when)
+		}
 	}
-	// KML 的 when 是 xsd:dateTime，允许小数秒；截断到整秒会把每个时刻整体提前最多 1 秒。
-	return parsed.UTC().Format(time.RFC3339Nano), nil
-}
-
-func maxTime(current time.Time, when string) time.Time {
-	parsed, err := time.Parse(time.RFC3339, when)
-	if err != nil {
-		return current
-	}
-	if current.IsZero() || parsed.After(current) {
-		return parsed
-	}
-	return current
-}
-
-func minTime(current time.Time, when string) time.Time {
-	parsed, err := time.Parse(time.RFC3339, when)
-	if err != nil {
-		return current
-	}
-	if current.IsZero() || parsed.Before(current) {
-		return parsed
-	}
-	return current
+	return parsed, nil
 }
 
 func decodeTimes(value interface{}) ([][]string, bool, error) {
@@ -902,7 +939,29 @@ func decodeTimes(value interface{}) ([][]string, bool, error) {
 	return times, true, nil
 }
 
+func positionBuffer(data []byte) [][]float64 {
+	if end := bytes.Index(data, []byte("]]")); end >= 0 {
+		data = data[:end]
+	}
+	count := bytes.Count(data, []byte("],[")) + 1
+	if count < 8 {
+		return nil
+	}
+	storage := make([][2]float64, count)
+	positions := make([][]float64, count)
+	for index := range storage {
+		positions[index] = storage[index][:0]
+	}
+	return positions
+}
+
 func decodeGeometry(raw rawGeometry) ([]element, error) {
+	if raw.Type != "GeometryCollection" && len(raw.Coordinates) > 0 {
+		trimmed := bytes.TrimSpace(raw.Coordinates)
+		if !bytes.Equal(trimmed, []byte("null")) && bytes.Contains(trimmed, []byte("null")) {
+			return nil, fmt.Errorf("%s coordinates contain null", raw.Type)
+		}
+	}
 	switch raw.Type {
 	case "Point":
 		var position []float64
@@ -911,7 +970,7 @@ func decodeGeometry(raw rawGeometry) ([]element, error) {
 		}
 		return []element{{kind: "Point", point: position}}, nil
 	case "MultiPoint":
-		var positions [][]float64
+		positions := positionBuffer(raw.Coordinates)
 		if err := json.Unmarshal(raw.Coordinates, &positions); err != nil {
 			return nil, fmt.Errorf("MultiPoint coordinates: %w", err)
 		}
@@ -921,13 +980,16 @@ func decodeGeometry(raw rawGeometry) ([]element, error) {
 		}
 		return elements, nil
 	case "LineString":
-		var line [][]float64
+		line := positionBuffer(raw.Coordinates)
 		if err := json.Unmarshal(raw.Coordinates, &line); err != nil {
 			return nil, fmt.Errorf("LineString coordinates: %w", err)
 		}
 		return []element{{kind: "LineString", line: line}}, nil
 	case "MultiLineString":
 		var lines [][][]float64
+		if buf := positionBuffer(raw.Coordinates); buf != nil {
+			lines = [][][]float64{buf}
+		}
 		if err := json.Unmarshal(raw.Coordinates, &lines); err != nil {
 			return nil, fmt.Errorf("MultiLineString coordinates: %w", err)
 		}
@@ -938,6 +1000,9 @@ func decodeGeometry(raw rawGeometry) ([]element, error) {
 		return elements, nil
 	case "Polygon":
 		var rings [][][]float64
+		if buf := positionBuffer(raw.Coordinates); buf != nil {
+			rings = [][][]float64{buf}
+		}
 		if err := json.Unmarshal(raw.Coordinates, &rings); err != nil {
 			return nil, fmt.Errorf("Polygon coordinates: %w", err)
 		}
@@ -948,6 +1013,9 @@ func decodeGeometry(raw rawGeometry) ([]element, error) {
 		return elements, nil
 	case "MultiPolygon":
 		var polygons [][][][]float64
+		if buf := positionBuffer(raw.Coordinates); buf != nil {
+			polygons = [][][][]float64{{buf}}
+		}
 		if err := json.Unmarshal(raw.Coordinates, &polygons); err != nil {
 			return nil, fmt.Errorf("MultiPolygon coordinates: %w", err)
 		}
@@ -997,11 +1065,7 @@ func geometryFor(elements []element, filled bool) (geometry, error) {
 				return geometry{}, err
 			}
 			for _, part := range parts {
-				text, err := lineText(part)
-				if err != nil {
-					return geometry{}, err
-				}
-				multi.Lines = append(multi.Lines, lineString{Tessellate: 1, AltitudeMode: "clampToGround", Coordinates: text})
+				multi.Lines = append(multi.Lines, normalizedLine(part))
 			}
 		case "Polygon":
 			outline, err := outlineGeometry(item.rings)
@@ -1046,17 +1110,17 @@ func singleGeometry(item element, filled bool) (geometry, error) {
 			}
 			return geometry{LineString: &lineString{Tessellate: 1, AltitudeMode: "clampToGround", Coordinates: textForPositions(positions)}}, nil
 		}
-		parts, err := seamCutLine(item.line)
-		if err != nil {
-			return geometry{}, err
-		}
-		lines := make([]lineString, 0, len(parts))
-		for _, part := range parts {
-			text, err := lineText(part)
+		parts := item.parts
+		if parts == nil {
+			var err error
+			parts, err = seamCutLine(item.line)
 			if err != nil {
 				return geometry{}, err
 			}
-			lines = append(lines, lineString{Tessellate: 1, AltitudeMode: "clampToGround", Coordinates: text})
+		}
+		lines := make([]lineString, 0, len(parts))
+		for _, part := range parts {
+			lines = append(lines, normalizedLine(part))
 		}
 		switch len(lines) {
 		case 0:
@@ -1099,11 +1163,7 @@ func outlineGeometry(rings [][][]float64) (geometry, error) {
 			return geometry{}, err
 		}
 		for _, part := range parts {
-			text, err := lineText(part)
-			if err != nil {
-				return geometry{}, err
-			}
-			lines = append(lines, lineString{Tessellate: 1, AltitudeMode: "clampToGround", Coordinates: text})
+			lines = append(lines, normalizedLine(part))
 		}
 	}
 	switch len(lines) {
@@ -1135,8 +1195,7 @@ func outlineLines(ring [][]float64) ([][][]float64, error) {
 	}
 	if start < 0 {
 		// 不碰接缝的环按闭合折线画，保持原来的形状。
-		closed := append([][]float64{}, points...)
-		return [][][]float64{append(closed, append([]float64(nil), points[0]...))}, nil
+		return [][][]float64{normalized}, nil
 	}
 	ordered := append(append([][]float64{}, points[start:]...), points[:start]...)
 	parts := [][][]float64{}
@@ -1179,24 +1238,19 @@ func seamCutLine(line [][]float64) ([][][]float64, error) {
 		// 只剩一个位置的路径片段画不出线（本库 geojson 用两个相同坐标表示它），跳过而不是让整份转换失败。
 		return nil, nil
 	}
-	closed := equalPosition(points[0], points[len(points)-1])
 	parts := [][][]float64{}
-	current := [][]float64{}
-	for index := range points {
-		current = append(current, points[index])
-		if index == len(points)-1 && !closed {
-			break
-		}
-		if !isSeamSegment(points[index], points[(index+1)%len(points)]) {
+	start := 0
+	for index := 1; index < len(points); index++ {
+		if !isSeamSegment(points[index-1], points[index]) {
 			continue
 		}
-		if len(current) > 1 {
-			parts = append(parts, current)
+		if index-start > 1 {
+			parts = append(parts, points[start:index:index])
 		}
-		current = nil
+		start = index
 	}
-	if len(current) > 1 {
-		parts = append(parts, current)
+	if len(points)-start > 1 {
+		parts = append(parts, points[start:])
 	}
 	if len(parts) == 0 {
 		// 整条线都落在 ±180 上：那是真实边界（例如极区被反经线裁出的边），不是拆环残留，
@@ -1211,11 +1265,24 @@ func isSeamSegment(from, to []float64) bool {
 	return math.Abs(math.Abs(from[0])-180) < tolerance && math.Abs(math.Abs(to[0])-180) < tolerance
 }
 
+func needsUnwrap(rings [][][]float64) bool {
+	for _, ring := range rings {
+		previous := 0.0
+		for _, position := range ring {
+			if len(position) < 2 || math.Abs(position[0]) > 180 || math.Abs(position[0]-previous) > 180 {
+				return true
+			}
+			previous = position[0]
+		}
+	}
+	return false
+}
+
 // splitAntimeridianPolygon 把真正跨过反经线（相邻顶点经度差超过 180°）的面在 ±180 处切成东西两块；
 // 已按反经线拆好的面、包含极点的环和坐标非法的面原样返回，交给后续校验。
 func splitAntimeridianPolygon(rings [][][]float64) [][][][]float64 {
 	unchanged := [][][][]float64{rings}
-	if len(rings) == 0 {
+	if !needsUnwrap(rings) {
 		return unchanged
 	}
 	unwrapped := make([][][]float64, 0, len(rings))
@@ -1435,9 +1502,9 @@ func normalizePosition(position []float64) ([]float64, error) {
 		if longitude < 0 {
 			longitude += 360
 		}
-		longitude -= 180
+		return []float64{longitude - 180, latitude}, nil
 	}
-	return []float64{longitude, latitude}, nil
+	return position[:2:2], nil
 }
 
 func equalPosition(a, b []float64) bool {
@@ -1465,12 +1532,8 @@ func pointText(position []float64) (string, error) {
 	return textForPositions([][]float64{normalized}), nil
 }
 
-func lineText(line [][]float64) (string, error) {
-	positions, err := linePositions(line)
-	if err != nil {
-		return "", err
-	}
-	return textForPositions(positions), nil
+func normalizedLine(positions [][]float64) lineString {
+	return lineString{Tessellate: 1, AltitudeMode: "clampToGround", Coordinates: textForPositions(positions)}
 }
 
 func linePositions(line [][]float64) ([][]float64, error) {
@@ -1488,7 +1551,7 @@ func linePositions(line [][]float64) ([][]float64, error) {
 	return positions, nil
 }
 
-// distinctLinePositions 报告已通过 lineText 校验的线是否经过至少两个不同地点（±180° 与极点经度视为同一处）。
+// distinctLinePositions 报告已归一化的线是否经过至少两个不同地点（±180° 与极点经度视为同一处）。
 func distinctLinePositions(line [][]float64) bool {
 	first := line[0]
 	for _, position := range line[1:] {
@@ -1501,6 +1564,7 @@ func distinctLinePositions(line [][]float64) bool {
 
 func textForPositions(positions [][]float64) string {
 	var builder strings.Builder
+	builder.Grow(40 * len(positions))
 	for index, position := range positions {
 		if index > 0 {
 			builder.WriteByte(' ')
@@ -1554,41 +1618,40 @@ func lookAtElements(groups []roleGeometry) [][]element {
 }
 
 func lookAtFor(groups [][]element) *lookAt {
-	latitudes := []float64{}
+	south, north := 90.0, -90.0
 	longitudes := []float64{}
+	include := func(position []float64) {
+		normalized, err := normalizePosition(position)
+		if err != nil {
+			return
+		}
+		south = math.Min(south, normalized[1])
+		north = math.Max(north, normalized[1])
+		longitudes = append(longitudes, normalized[0])
+	}
 	for _, group := range groups {
 		for _, item := range group {
 			switch item.kind {
 			case "Point":
-				if normalized, err := normalizePosition(item.point); err == nil {
-					latitudes = append(latitudes, normalized[1])
-					longitudes = append(longitudes, normalized[0])
-				}
+				include(item.point)
 			case "LineString":
 				for _, position := range item.line {
-					if normalized, err := normalizePosition(position); err == nil {
-						latitudes = append(latitudes, normalized[1])
-						longitudes = append(longitudes, normalized[0])
-					}
+					include(position)
 				}
 			case "Polygon":
 				for _, ring := range item.rings {
 					for _, position := range ring {
-						if normalized, err := normalizePosition(position); err == nil {
-							latitudes = append(latitudes, normalized[1])
-							longitudes = append(longitudes, normalized[0])
-						}
+						include(position)
 					}
 				}
 			}
 		}
 	}
-	if len(latitudes) == 0 {
+	if len(longitudes) == 0 {
 		return nil
 	}
-	sort.Float64s(latitudes)
 	sort.Float64s(longitudes)
-	latitude := (latitudes[0] + latitudes[len(latitudes)-1]) / 2
+	latitude := (south + north) / 2
 	// 经度用"最大间隙"法取跨反经线也正确的包络。
 	span := 0.0
 	gapStart := 0.0
@@ -1605,7 +1668,7 @@ func lookAtFor(groups [][]element) *lookAt {
 	if longitude > 180 {
 		longitude -= 360
 	}
-	rangeKM := math.Max(latitudes[len(latitudes)-1]-latitudes[0], longitudeSpan*math.Cos(latitude*math.Pi/180)) * 111.32
+	rangeKM := math.Max(north-south, longitudeSpan*math.Cos(latitude*math.Pi/180)) * 111.32
 	// KML 的 LookAt/range 单位是米（不是千米），1.8 倍留边、下限 200 km。
 	return &lookAt{Longitude: longitude, Latitude: latitude, Range: math.Max(rangeKM*1.8, 200) * 1000}
 }
@@ -1754,9 +1817,9 @@ func commonProperties(features []preparedFeature) map[string]string {
 	if len(features) == 0 {
 		return map[string]string{}
 	}
-	common := encodeProperties(features[0].props, true)
+	common := encodeProperties(features[0].props)
 	for _, feature := range features[1:] {
-		entries := encodeProperties(feature.props, true)
+		entries := encodeProperties(feature.props)
 		for name, value := range common {
 			if other, ok := entries[name]; !ok || other != value {
 				delete(common, name)
@@ -1766,7 +1829,6 @@ func commonProperties(features []preparedFeature) map[string]string {
 	// 角色与时间只对单个要素有意义，留在要素层。
 	delete(common, "role")
 	delete(common, "time")
-	delete(common, "times")
 	return common
 }
 
@@ -1795,22 +1857,12 @@ func sanitizeStyleID(key string) string {
 	return id
 }
 
-// uniformWhen 返回整组几何共用的时刻；时刻不一致的组（times 数组那种）返回空串。
-func uniformWhen(group []element) string {
-	if len(group) == 0 || group[0].when == "" {
-		return ""
-	}
-	for _, item := range group[1:] {
-		if item.when != group[0].when {
-			return ""
-		}
-	}
-	return group[0].when
-}
-
-func encodeProperties(props map[string]interface{}, includeNested bool) map[string]string {
+func encodeProperties(props map[string]interface{}) map[string]string {
 	entries := map[string]string{}
 	for name, value := range props {
+		if name == "times" {
+			continue
+		}
 		switch typed := value.(type) {
 		case nil:
 			continue
@@ -1821,9 +1873,6 @@ func encodeProperties(props map[string]interface{}, includeNested bool) map[stri
 		case float64:
 			entries[name] = strconv.FormatFloat(typed, 'g', -1, 64)
 		default:
-			if !includeNested {
-				continue
-			}
 			encoded, err := json.Marshal(typed)
 			if err != nil {
 				continue
@@ -1847,7 +1896,7 @@ func sortedDataEntries(entries map[string]string) []dataEntry {
 	return data
 }
 
-func documentName(options Options, features []preparedFeature, earliest time.Time) string {
+func documentName(options Options, features []preparedFeature, window timeWindow) string {
 	if options.Name != "" {
 		return options.Name
 	}
@@ -1868,8 +1917,8 @@ func documentName(options Options, features []preparedFeature, earliest time.Tim
 		}
 	}
 	name := localizedEvent(event, options.Language)
-	if !earliest.IsZero() {
-		name = name + " " + earliest.UTC().Format("2006-01-02")
+	if window.set {
+		name = name + " " + window.earliest.Format("2006-01-02")
 	}
 	return name
 }
