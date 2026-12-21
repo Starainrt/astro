@@ -16,7 +16,7 @@ const (
 	occultationGreatestTimeContourMaxArcSteps              = 4000
 	occultationGreatestTimeContourCorrectionIterations     = 12
 	occultationGreatestTimeContourGradientStepDegrees      = 1e-4
-	occultationGreatestTimeContourLatitudeLimitDegrees     = 88.0
+	occultationGreatestTimeContourLatitudeLimitDegrees     = 90.0
 	// 残差量纲随判据口径变化：点源用角距平方（梯度约 1.4e-4/度），行星用外接触度量（约 1/度），
 	// 同一个绝对阈值在两种口径下相差四个量级——按角距平方给阈值会放过 78 km 的位置偏差。
 	// 收敛改按位置偏移判定：|残差| / |梯度| 即离零集的地面距离，1e-5 度约 1.1 m，
@@ -88,30 +88,30 @@ func (arc occultationGreatestTimeArc) point(longitude, latitude float64, state o
 	}
 }
 
-// metricGradient 返回 g 对地面东向、北向角度的偏导；东向角度 = 经度差 × cos(纬度)。
+// metricGradient 返回 g 对地面东向、北向角度的偏导；按球面大圆步长采样以保持极区良态。
 func (arc occultationGreatestTimeArc) metricGradient(longitude, latitude float64) (float64, float64, bool) {
 	step := occultationGreatestTimeContourGradientStepDegrees
 	value, _, ok := arc.sample(longitude, latitude)
 	if !ok {
 		return 0, 0, false
 	}
-	cosine := math.Cos(latitude * rad)
-	if cosine < 1e-6 {
-		return 0, 0, false
-	}
-	eastValue, _, eastOK := arc.sample(longitude+step, latitude)
-	westValue, _, westOK := arc.sample(longitude-step, latitude)
-	northValue, _, northOK := arc.sample(longitude, latitude+step)
-	southValue, _, southOK := arc.sample(longitude, latitude-step)
-	longitudeDerivative, ok := greatestTimeContourDifference(value, eastValue, westValue, step, eastOK, westOK)
+	eastLon, eastLat := greatestTimeContourStepSphere(longitude, latitude, step, 0)
+	westLon, westLat := greatestTimeContourStepSphere(longitude, latitude, -step, 0)
+	northLon, northLat := greatestTimeContourStepSphere(longitude, latitude, 0, step)
+	southLon, southLat := greatestTimeContourStepSphere(longitude, latitude, 0, -step)
+	eastValue, _, eastOK := arc.sample(eastLon, eastLat)
+	westValue, _, westOK := arc.sample(westLon, westLat)
+	northValue, _, northOK := arc.sample(northLon, northLat)
+	southValue, _, southOK := arc.sample(southLon, southLat)
+	eastDerivative, ok := greatestTimeContourDifference(value, eastValue, westValue, step, eastOK, westOK)
 	if !ok {
 		return 0, 0, false
 	}
-	latitudeDerivative, ok := greatestTimeContourDifference(value, northValue, southValue, step, northOK, southOK)
+	northDerivative, ok := greatestTimeContourDifference(value, northValue, southValue, step, northOK, southOK)
 	if !ok {
 		return 0, 0, false
 	}
-	return longitudeDerivative / cosine, latitudeDerivative, true
+	return eastDerivative, northDerivative, true
 }
 
 // correct 把预测点沿残差梯度投影回零集；失败说明该方向已离开等时线定义域。
@@ -131,8 +131,7 @@ func (arc occultationGreatestTimeArc) correct(longitude, latitude float64) (floa
 			return 0, 0, state, false
 		}
 		denominator := east*east + north*north
-		cosine := math.Cos(latitude * rad)
-		if denominator < 1e-18 || cosine < 1e-6 {
+		if denominator < 1e-18 {
 			return 0, 0, state, false
 		}
 		if math.Abs(value) <= occultationGreatestTimeContourPositionToleranceDegrees*math.Sqrt(denominator) {
@@ -142,8 +141,11 @@ func (arc occultationGreatestTimeArc) correct(longitude, latitude float64) (floa
 		// 只要还有一步落在域内就继续投影。
 		scale, advanced := 1.0, false
 		for attempt := 0; attempt < greatestTimeContourCorrectionBacktracking; attempt++ {
-			nextLongitude := longitude - scale*value*east/denominator/cosine
-			nextLatitude := latitude - scale*value*north/denominator
+			nextLongitude, nextLatitude := greatestTimeContourStepSphere(
+				longitude, latitude,
+				-scale*value*east/denominator,
+				-scale*value*north/denominator,
+			)
 			scale /= 2
 			if nextLatitude <= -90 || nextLatitude >= 90 {
 				continue
@@ -187,27 +189,33 @@ func traceOccultationGreatestTimeArc(
 	}
 	points := []OccultationPathPoint{arc.point(longitude, latitude, state)}
 	step := occultationGreatestTimeContourArcStepDegrees
-	previousEast, previousNorth := 0.0, 0.0
+	var previousTangent [3]float64
+	hasPreviousTangent := false
 	for count := 0; count < occultationGreatestTimeContourMaxArcSteps; count++ {
 		east, north, ok := arc.metricGradient(longitude, latitude)
 		if !ok {
 			break
 		}
 		norm := math.Hypot(east, north)
-		cosine := math.Cos(latitude * rad)
-		if norm < 1e-12 || cosine < 1e-6 {
+		if norm < 1e-12 {
 			break
 		}
 		tangentEast, tangentNorth := -north/norm, east/norm
-		if previousEast != 0 || previousNorth != 0 {
-			if tangentEast*previousEast+tangentNorth*previousNorth < 0 {
-				tangentEast, tangentNorth = -tangentEast, -tangentNorth
-			}
+		if !hasPreviousTangent {
+			tangentEast *= direction
+			tangentNorth *= direction
 		}
-		nextLongitude, nextLatitude, nextState, ok := arc.correct(
-			longitude+direction*step*tangentEast/cosine,
-			latitude+direction*step*tangentNorth,
+		tangent3D := greatestTimeContourTangent3D(longitude, latitude, tangentEast, tangentNorth)
+		if hasPreviousTangent && greatestTimeContourDot3D(tangent3D, previousTangent) < 0 {
+			tangentEast, tangentNorth = -tangentEast, -tangentNorth
+			tangent3D = [3]float64{-tangent3D[0], -tangent3D[1], -tangent3D[2]}
+		}
+		predLongitude, predLatitude := greatestTimeContourStepSphere(
+			longitude, latitude,
+			step*tangentEast,
+			step*tangentNorth,
 		)
+		nextLongitude, nextLatitude, nextState, ok := arc.correct(predLongitude, predLatitude)
 		if !ok {
 			step /= 2
 			if step < occultationGreatestTimeContourMinArcStepDegrees {
@@ -226,7 +234,8 @@ func traceOccultationGreatestTimeArc(
 		}
 		points = append(points, next)
 		longitude, latitude = nextLongitude, nextLatitude
-		previousEast, previousNorth = tangentEast, tangentNorth
+		previousTangent = tangent3D
+		hasPreviousTangent = true
 		step = math.Min(occultationGreatestTimeContourArcStepDegrees, step*1.5)
 	}
 	return points
@@ -263,30 +272,67 @@ func occultationGreatestTimeContourSeeds(series [][]OccultationPathPoint, levelT
 	return seeds
 }
 
+func occultationGreatestTimeContourScanSeedsAtLatitude(
+	arc occultationGreatestTimeArc,
+	latitude float64,
+) []OccultationPathPoint {
+	seeds := make([]OccultationPathPoint, 0, 2)
+	longitudeStep := occultationGreatestTimeContourSeedLongitudeStepDegrees
+	previousLongitude := -180.0
+	previousValue := arc.residual(previousLongitude, latitude)
+	for longitude := previousLongitude + longitudeStep; longitude <= 180; longitude += longitudeStep {
+		value := arc.residual(longitude, latitude)
+		if finite(previousValue) && finite(value) && previousValue*value <= 0 {
+			root, ok := greatestTimeContourBisect(arc.residual, previousLongitude, longitude, latitude, previousValue)
+			if !ok {
+				continue
+			}
+			if _, state, sampled := arc.sample(root, latitude); sampled {
+				seeds = append(seeds, arc.point(root, latitude, state))
+			}
+		}
+		previousLongitude, previousValue = longitude, value
+	}
+	return seeds
+}
+
 // occultationGreatestTimeContourScanSeeds 是没有可用序列种子时的兜底粗扫。
 func occultationGreatestTimeContourScanSeeds(arc occultationGreatestTimeArc) []OccultationPathPoint {
 	seeds := make([]OccultationPathPoint, 0, 16)
 	latitudeStep := occultationGreatestTimeContourSeedLatitudeStepDegrees
-	longitudeStep := occultationGreatestTimeContourSeedLongitudeStepDegrees
 	limit := occultationGreatestTimeContourSeedLatitudeLimitDegrees
 	for latitude := -limit; latitude <= limit; latitude += latitudeStep {
-		previousLongitude := -180.0
-		previousValue := arc.residual(previousLongitude, latitude)
-		for longitude := previousLongitude + longitudeStep; longitude <= 180; longitude += longitudeStep {
-			value := arc.residual(longitude, latitude)
-			if finite(previousValue) && finite(value) && previousValue*value <= 0 {
-				root, ok := greatestTimeContourBisect(arc.residual, previousLongitude, longitude, latitude, previousValue)
-				if !ok {
-					continue
-				}
-				if _, state, sampled := arc.sample(root, latitude); sampled {
-					seeds = append(seeds, arc.point(root, latitude, state))
-				}
-			}
-			previousLongitude, previousValue = longitude, value
-		}
+		seeds = append(seeds, occultationGreatestTimeContourScanSeedsAtLatitude(arc, latitude)...)
 	}
 	return seeds
+}
+
+func occultationGreatestTimeContourPolarScanSeeds(arc occultationGreatestTimeArc) []OccultationPathPoint {
+	seeds := make([]OccultationPathPoint, 0, 8)
+	for _, latitude := range greatestTimeContourPolarSeedLatitudes {
+		seeds = append(seeds, occultationGreatestTimeContourScanSeedsAtLatitude(arc, latitude)...)
+		seeds = append(seeds, occultationGreatestTimeContourScanSeedsAtLatitude(arc, -latitude)...)
+	}
+	return seeds
+}
+
+func occultationGreatestTimeNeedsPolarScan(series [][]OccultationPathPoint, seeds []OccultationPathPoint) bool {
+	if len(seeds) == 0 {
+		return true
+	}
+	for _, seed := range seeds {
+		if math.Abs(seed.Latitude) >= 65 {
+			return true
+		}
+	}
+	for _, points := range series {
+		for _, point := range points {
+			if math.Abs(point.Latitude) >= 65 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func occultationGreatestTimeContourCovered(segments [][]OccultationPathPoint, point OccultationPathPoint) bool {
@@ -344,6 +390,9 @@ func occultationGreatestTimeContourSegments(
 		if corrected {
 			seeds = append(seeds, arc.point(correctedLongitude, correctedLatitude, state))
 		}
+	}
+	if occultationGreatestTimeNeedsPolarScan(series, seeds) {
+		seeds = append(seeds, occultationGreatestTimeContourPolarScanSeeds(arc)...)
 	}
 	// 每个时刻取值只保留能延拓出支路的种子；同一条曲线上的重复种子会被覆盖判据丢弃。
 	if len(seeds) == 0 {

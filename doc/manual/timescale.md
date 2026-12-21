@@ -80,7 +80,7 @@ fmt.Printf("2100年 ΔT 对比: SMH2016=%.1f s  Espenak-Meeus=%.1f s\n",
 
 | 常量 | 说明 |
 | --- | --- |
-| `DeltaTModelDefault` / `DeltaTModelSMH2016` | 默认模型：实测覆盖期使用逐月表（截至 2026-10-01），表外采用 SMH2016 与 Morrison 2021 样条外推 |
+| `DeltaTModelDefault` / `DeltaTModelSMH2016` | 默认模型：实测覆盖期使用逐月表（截至 2026-11-01），表外采用 SMH2016 与 Morrison 2021 样条外推 |
 | `DeltaTModelEspenakMeeus2006` | Espenak & Meeus 2006 分段多项式 |
 | `DeltaTModelNASACanon2006` | Espenak–Meeus 多项式叠加 NASA 目录 1955 年前配对修正 |
 | `DeltaTModelMS2004` | Morrison & Stephenson 2004 二次模型 |

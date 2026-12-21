@@ -88,7 +88,8 @@ func sampleSphericalMapPath(source []pathSample) []pathSample {
 		b := geodata.GeoPoint{Longitude: last.Longitude, Latitude: last.Latitude}
 		middle := geodata.InterpolateGreatCircle(a, b, 0.5)
 		at := first.Time.Add(last.Time.Sub(first.Time) / 2)
-		if sphericalMapChordError(a, middle, b) <= 0.002 || depth >= 20 || at.Equal(first.Time) || at.Equal(last.Time) {
+		sameTime := first.Time.Equal(last.Time)
+		if sphericalMapChordError(a, middle, b) <= 0.002 || depth >= 20 || (!sameTime && (at.Equal(first.Time) || at.Equal(last.Time))) {
 			result = append(result, first)
 			return
 		}

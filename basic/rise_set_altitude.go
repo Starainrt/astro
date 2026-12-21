@@ -143,25 +143,87 @@ func StarAltitudeCrossingOnDate(date time.Time, ra, dec, longitude, latitude, ta
 	return altitudeCrossingOnDate(date, timeZone, raw, err)
 }
 
-// civilDayWindow 以当天零点的偏移固定本地时标，窗口为真实日长（夏令时切换日 23 或 25 小时）。
+// civilDayStart 返回指定时区中该民用日真实存在的首个时刻，兼容午夜夏令时前跳与回拨。
+func civilDayStart(year int, month time.Month, day int, loc *time.Location) time.Time {
+	t := time.Date(year, month, day, 0, 0, 0, 0, loc)
+	sameDay := func(at time.Time) bool {
+		y, m, d := at.Date()
+		return y == year && m == month && d == day
+	}
+	var lo, hi time.Time
+	switch {
+	case !sameDay(t):
+		lo, hi = t, t.Add(time.Hour)
+		for i := 0; i < 24 && !sameDay(hi); i++ {
+			lo, hi = hi, hi.Add(time.Hour)
+		}
+		if !sameDay(hi) {
+			return t
+		}
+	case sameDay(t.Add(-time.Nanosecond)):
+		hi, lo = t, t.Add(-time.Hour)
+		for i := 0; i < 24 && sameDay(lo); i++ {
+			hi, lo = lo, lo.Add(-time.Hour)
+		}
+		if sameDay(lo) {
+			return t
+		}
+	default:
+		return t
+	}
+	for hi.Sub(lo) > time.Nanosecond {
+		mid := lo.Add(hi.Sub(lo) / 2)
+		if sameDay(mid) {
+			hi = mid
+		} else {
+			lo = mid
+		}
+	}
+	return hi
+}
+
+// civilDayWindow 返回该民用日对应的 UTC 儒略日窗口；1582 年及以前按混合历法计算，现代日期按真实起止时刻以兼容午夜夏令时切换。
 func civilDayWindow(date time.Time) (start, end, timeZone float64) {
 	year, month, day := date.Date()
+	if year > 1582 {
+		midnight := civilDayStart(year, month, day, date.Location())
+		nextDate := time.Date(year, month, day+1, 12, 0, 0, 0, time.UTC)
+		nextYear, nextMonth, nextDay := nextDate.Date()
+		next := civilDayStart(nextYear, nextMonth, nextDay, date.Location())
+		return Date2JD(midnight.UTC()), Date2JD(next.UTC()), 0
+	}
 	midnight := time.Date(year, month, day, 0, 0, 0, 0, date.Location())
-	next := time.Date(year, month, day+1, 0, 0, 0, 0, date.Location())
 	_, offset := midnight.Zone()
-	start = Date2JD(midnight)
-	return start, start + next.Sub(midnight).Hours()/24, float64(offset) / 3600
+	localMidnightJD := Date2JD(midnight)
+	return localMidnightJD - float64(offset)/86400, localMidnightJD + 1 - float64(offset)/86400, 0
 }
 
 func altitudeCrossingOnDate(date time.Time, timeZone float64, raw AltitudeCrossing, err error) (AltitudeCrossingResult, error) {
 	if err != nil {
 		return AltitudeCrossingResult{}, err
 	}
+	year, month, day := date.Date()
+	midnight := time.Date(year, month, day, 0, 0, 0, 0, date.Location())
+	if year > 1582 {
+		midnight = civilDayStart(year, month, day, date.Location())
+	}
+	_, offset := midnight.Zone()
 	convert := func(jd float64) (time.Time, bool) {
 		if math.IsNaN(jd) {
 			return time.Time{}, false
 		}
-		return JD2DateByZone(jd-timeZone/24, date.Location(), false), true
+		var at time.Time
+		if year <= 1582 {
+			// 历史日期不能经 Go 前推格里高利历的 .In(loc) 换算，直接由混合历法当地 JD 生成钟表时刻。
+			at = JD2DateByZone(jd-timeZone/24+float64(offset)/86400, date.Location(), true)
+		} else {
+			at = JD2DateByZone(jd-timeZone/24, date.Location(), false)
+		}
+		// 求根已限定在 [start, end)，非整除时区经往返可能回退几微秒落到前一日。
+		if at.Before(midnight) {
+			at = midnight
+		}
+		return at, true
 	}
 	out := AltitudeCrossingResult{State: raw.State, MinResidual: raw.MinResidual, MaxResidual: raw.MaxResidual}
 	out.Rise, out.HasRise = convert(raw.Rise)
@@ -222,9 +284,16 @@ func altitudeCrossing(start, end, latitude, height, targetAltitude float64, opti
 		alt, semidiameter := altitude(jd)
 		return alt + options.refraction(alt) + options.limbOffset(semidiameter) - targetAltitude
 	}
+	return altitudeResidualCrossing(start, end, 1e-6, residual)
+}
+
+func altitudeResidualCrossing(start, end, tolerance float64, residual func(float64) float64) (AltitudeCrossing, error) {
+	if !isFiniteFloat(start) || !isFiniteFloat(end) || !(end > start) {
+		return AltitudeCrossing{}, ErrInvalidObservationInput
+	}
 	result := AltitudeCrossing{Rise: math.NaN(), Set: math.NaN(), MinResidual: math.Inf(1), MaxResidual: math.Inf(-1)}
 	prevT, prevR := start, residual(start)
-	if math.IsNaN(prevR) {
+	if !isFiniteFloat(prevR) {
 		return AltitudeCrossing{}, ErrInvalidObservationInput
 	}
 	track := func(t, r float64) {
@@ -233,6 +302,9 @@ func altitudeCrossing(start, end, latitude, height, targetAltitude float64, opti
 	}
 	track(prevT, prevR)
 	record := func(root float64, rising bool) {
+		if !(root >= start && root < end) {
+			return
+		}
 		if rising && math.IsNaN(result.Rise) {
 			result.Rise = root
 		} else if !rising && math.IsNaN(result.Set) {
@@ -249,21 +321,22 @@ func altitudeCrossing(start, end, latitude, height, targetAltitude float64, opti
 		if (rp < 0) == (ra < 0) || peak <= a || peak >= b {
 			return
 		}
-		record(orbitalBisect(residual, a, peak, ra), ra < 0)
-		record(orbitalBisect(residual, peak, b, rp), ra >= 0)
+		record(eventDirectionalBracketRefine(a, peak, ra, rp, tolerance, residual), ra < 0)
+		record(eventDirectionalBracketRefine(peak, b, rp, residual(b), tolerance, residual), ra >= 0)
 	}
 	prev2T, prev2R, samples := prevT, prevR, 1
 	for t := start + altitudeScanStepDays; prevT < end; t += altitudeScanStepDays {
 		t = math.Min(t, end)
 		r := residual(t)
-		if math.IsNaN(r) {
+		if !isFiniteFloat(r) {
 			return AltitudeCrossing{}, ErrInvalidObservationInput
 		}
 		track(t, r)
-		sameSign := (prevR < 0) == (r < 0)
 		switch {
-		case !sameSign:
-			record(orbitalBisect(residual, prevT, t, prevR), r >= 0)
+		case eventCrossesDirection(prevR, r, true):
+			record(eventDirectionalBracketRefine(prevT, t, prevR, r, tolerance, residual), true)
+		case eventCrossesDirection(prevR, r, false):
+			record(eventDirectionalBracketRefine(prevT, t, prevR, r, tolerance, residual), false)
 		case samples == 1:
 			refine(prevT, t, prevR)
 		case (prev2R < 0) == (prevR < 0) && altitudeTowardTarget(prev2R, prevR, r):
@@ -292,7 +365,7 @@ func altitudeCrossing(start, end, latitude, height, targetAltitude float64, opti
 // altitudeTowardTarget 报告中间样本是否为朝零点一侧的局部极值：负残差取极大，正残差取极小。
 func altitudeTowardTarget(left, middle, right float64) bool {
 	if middle < 0 {
-		return middle >= left && middle >= right
+		return middle >= left && middle >= right && (middle > left || middle > right)
 	}
-	return middle <= left && middle <= right
+	return middle <= left && middle <= right && (middle < left || middle < right)
 }

@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/starainrt/astro/basic"
 	"github.com/starainrt/astro/satellite"
 )
 
@@ -381,13 +382,19 @@ func TestTransitLocalSVGStageConsistency(t *testing.T) {
 }
 
 func TestTransitLocalSVGBaselineConsistency(t *testing.T) {
-	if runtime.GOARCH == "386" && strings.HasPrefix(runtime.Version(), "go1.16") {
+	if runtime.GOARCH == "arm64" || (runtime.GOARCH == "386" && strings.HasPrefix(runtime.Version(), "go1.16")) {
 		t.Skip("platform byte baseline")
 	}
 	expected := []struct {
 		length int
 		digest string
-	}{{15359, "8f021d2811d8e308c432233ef94c6e98"}, {28382, "bd3a29f4ff41e77b63a5abaf3bd2e8cd"}, {11451, "33f7cb2871ab8cc306bd7e39f16c9bac"}}
+	}{{15359, "346c629386b784f8d2e6b4d3b433ef00"}, {28385, "7ba112b927d6a0c423464ac3699d09b7"}, {11452, "58353d029d79cafa0da417428815c178"}}
+	if basic.GetEphemerisModel() == basic.EphemerisLegacy {
+		expected = []struct {
+			length int
+			digest string
+		}{{15359, "30835c0bd80d482ce3c2e0d2baee9385"}, {28384, "9e450f78631ff4ee0985054c6aee61d1"}, {11452, "11a4bd5f1b26fc9c77a797644e4329c2"}}
+	}
 	tracks := localTracks(t)
 	names := []string{"local-sun-zh", "local-moon-en", "local-nearmiss-zh"}
 	for i, track := range tracks {

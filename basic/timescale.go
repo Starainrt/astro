@@ -31,7 +31,7 @@ const utcDUT1ToleranceSeconds = 0.9
 const utcEraStartJDE = 2441317.5
 
 // 月度 ΔT 表覆盖窗口末端，必须与表末项同步。
-const timeScaleExactEndJDE = 2461314.5
+const timeScaleExactEndJDE = 2461345.5
 
 // 闰秒生效的儒略日按降序排列，与 utcLeapOffsets 一一对应。
 var utcLeapJDEs = [...]float64{
@@ -223,7 +223,7 @@ func utcToTTOffsetSeconds(jd float64) float64 {
 	if GetTimeScaleFuturePolicy() == TimeScaleUT1Civil {
 		return ut1ToTTOffsetSeconds(jd)
 	}
-	// 内置实测窗口（截至 2026-10-01）一律取确定闰秒表值，窗口外才按政策外推。
+	// 内置实测窗口（截至 2026-11-01）一律取确定闰秒表值，窗口外才按政策外推。
 	if jd <= timeScaleExactEndJDE {
 		return TTMinusUTCSeconds(jd)
 	}

@@ -73,7 +73,7 @@ Output:
 2100 ΔT: SMH2016=87.0 s  Espenak-Meeus=202.7 s
 ```
 
-Built-in models: `DeltaTModelDefault` / `DeltaTModelSMH2016` (monthly observed table through 2026-10-01 + SMH2016/Morrison 2021 spline), `DeltaTModelEspenakMeeus2006`, `DeltaTModelNASACanon2006`, and `DeltaTModelMS2004`.
+Built-in models: `DeltaTModelDefault` / `DeltaTModelSMH2016` (monthly observed table through 2026-11-01 + SMH2016/Morrison 2021 spline), `DeltaTModelEspenakMeeus2006`, `DeltaTModelNASACanon2006`, and `DeltaTModelMS2004`.
 
 > ΔT, TT−UTC, and future policies are process-wide settings; configure them during startup rather than per request.
 

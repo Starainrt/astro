@@ -250,6 +250,119 @@ func TestSolarEclipseGreatestTimeContoursCoverZeroSet(t *testing.T) {
 	}
 }
 
+func TestSolarEclipseGreatestTimeContoursCoverPolarRoots(t *testing.T) {
+	seed := solarEclipseIsochroneTestSeed(t, 2029, time.June, 12)
+	level := UTC2TT(Date2JD(time.Date(2029, time.June, 12, 4, 0, 0, 0, time.UTC)))
+	solver := newSolarEclipseSolver(CalcMoonSHByJDE(seed, 0), SolarEclipseModelNASABulletinSplitK)
+	segments := solver.greatestTimeContourSegments(level)
+	if len(segments) == 0 {
+		t.Fatal("no isochrone for the requested level")
+	}
+	arc := solarEclipseGreatestTimeArc{evaluation: solver.magnitudeEvaluationAt(level)}
+	for _, latitude := range []float64{88.1, 88.5, 89.0} {
+		roots, missed := 0, 0
+		previousLongitude := -180.0
+		previous := arc.residual(previousLongitude, latitude)
+		for longitude := previousLongitude + 0.5; longitude <= 180; longitude += 0.5 {
+			current := arc.residual(longitude, latitude)
+			if finite(previous) && finite(current) && previous*current < 0 {
+				left, right, leftValue := longitude-0.5, longitude, previous
+				for iteration := 0; iteration < 60; iteration++ {
+					middle := (left + right) / 2
+					value := arc.residual(middle, latitude)
+					if !finite(value) {
+						break
+					}
+					if math.Abs(value) <= greatestTimeContourResidualTolerance || right-left <= 1e-9 {
+						left, right = middle, middle
+						break
+					}
+					if leftValue*value <= 0 {
+						right = middle
+					} else {
+						left, leftValue = middle, value
+					}
+				}
+				root := (left + right) / 2
+				roots++
+				best := math.Inf(1)
+				for _, segment := range segments {
+					for index := 1; index < len(segment); index++ {
+						distance := greatestTimeContourPointSegmentKM(
+							root, latitude,
+							segment[index-1].Longitude, segment[index-1].Latitude,
+							segment[index].Longitude, segment[index].Latitude,
+						)
+						best = math.Min(best, distance)
+					}
+				}
+				if best > greatestTimeContourCoverToleranceKM {
+					missed++
+				}
+			}
+			previousLongitude, previous = longitude, current
+		}
+		if roots == 0 || missed > 0 {
+			t.Fatalf("latitude %.1f: roots=%d missed=%d, want all polar roots within %.0f km",
+				latitude, roots, missed, greatestTimeContourCoverToleranceKM)
+		}
+	}
+}
+
+func TestSolarEclipseGreatestTimeContoursCrossPoleContinuously(t *testing.T) {
+	cases := []struct {
+		year  int
+		month time.Month
+		day   int
+		hour  int
+		min   int
+		sec   int
+	}{
+		{2021, time.June, 10, 11, 0, 50},
+		{2021, time.June, 10, 11, 1, 20},
+		{2029, time.June, 12, 4, 1, 30},
+		{2029, time.June, 12, 4, 1, 40},
+	}
+	for _, tc := range cases {
+		seed := solarEclipseIsochroneTestSeed(t, tc.year, tc.month, tc.day)
+		level := UTC2TT(Date2JD(time.Date(tc.year, tc.month, tc.day, tc.hour, tc.min, tc.sec, 0, time.UTC)))
+		solver := newSolarEclipseSolver(CalcMoonSHByJDE(seed, 0), SolarEclipseModelNASABulletinSplitK)
+		segments := solver.greatestTimeContourSegments(level)
+		if len(segments) != 1 {
+			t.Fatalf("%04d-%02d-%02d %02d:%02d:%02d: got %d branches, want 1",
+				tc.year, tc.month, tc.day, tc.hour, tc.min, tc.sec, len(segments))
+		}
+		segment := segments[0]
+		if gap := solarEclipsePathDistanceKM(segment[0], segment[len(segment)-1]); gap < 1000 {
+			t.Fatalf("%04d-%02d-%02d %02d:%02d:%02d: endpoints only %.1f km apart (folded back)",
+				tc.year, tc.month, tc.day, tc.hour, tc.min, tc.sec, gap)
+		}
+		maxLat := 0.0
+		for _, point := range segment {
+			maxLat = math.Max(maxLat, math.Abs(point.Latitude))
+		}
+		if maxLat <= 89.4 {
+			t.Fatalf("%04d-%02d-%02d %02d:%02d:%02d: maxLat=%.3f°, want >89.4°",
+				tc.year, tc.month, tc.day, tc.hour, tc.min, tc.sec, maxLat)
+		}
+	}
+}
+
+func TestGreatestTimeContourPointSegmentKMSpherical(t *testing.T) {
+	if got := greatestTimeContourPointSegmentKM(1, 0, 0, 0, 0, 1); math.Abs(got-111.32) > 1 {
+		t.Fatalf("equator 1 deg east: got %.2f km, want ~111.32 km", got)
+	}
+	if got := greatestTimeContourPointSegmentKM(180, 89.5, 0, 89.5, 0, 88.5); math.Abs(got-111.32) > 1 {
+		t.Fatalf("across pole 1 deg: got %.2f km, want ~111.32 km", got)
+	}
+	if got := greatestTimeContourPointSegmentKM(0, 90, 0, 89, 180, 89); got > 1e-6 {
+		t.Fatalf("point on polar arc: got %.6f km, want 0", got)
+	}
+	if got := greatestTimeContourPointSegmentKM(180, 0, 179, 0, -179, 0); got > 1e-6 {
+		t.Fatalf("antimeridian midpoint: got %.6f km, want 0", got)
+	}
+}
+
 // 按步长请求时：取值对齐到 UTC 整刻度、落在偏食窗口内、数量受上限保护。
 func TestSolarEclipseGreatestTimeStepAlignsAndCapsLevels(t *testing.T) {
 	seed := solarEclipseIsochroneTestSeed(t, 2009, time.July, 22)

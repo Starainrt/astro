@@ -216,6 +216,10 @@ func marshalStarOccultation(path moon.StarOccultationPath, markerOptions *TimeMa
 	if err != nil {
 		return nil, err
 	}
+	features, err = appendOccultationGreatestTimeContourFeatures(features, path.GreatestTimeContours, properties)
+	if err != nil {
+		return nil, err
+	}
 	if markerOptions != nil && len(path.CenterLine) > 0 {
 		features, err = appendTimeMarkerFeatures(
 			features,
@@ -470,6 +474,10 @@ func marshalPlanetOccultation(path moon.PlanetOccultationPath, markerOptions *Ti
 		if err != nil {
 			return nil, err
 		}
+	}
+	features, err = appendOccultationGreatestTimeContourFeatures(features, path.GreatestTimeContours, properties)
+	if err != nil {
+		return nil, err
 	}
 	if markerOptions != nil && len(path.CenterLine) > 0 {
 		features, err = appendTimeMarkerFeatures(
@@ -1360,6 +1368,38 @@ func appendOccultationPathLine(
 	return appendTimedLineFeature(features, lunarOccultationEvent, role, samples, properties)
 }
 
+func appendOccultationGreatestTimeContourFeatures(
+	features []feature,
+	contours []moon.OccultationGreatestTimeContour,
+	properties map[string]interface{},
+) ([]feature, error) {
+	for _, contour := range contours {
+		contourProperties := cloneProperties(properties)
+		contourProperties["time"] = formatTime(contour.Time)
+		contourProperties["jde"] = contour.JDE
+		for _, segment := range contour.Segments {
+			samples := make([]pathSample, len(segment))
+			for index, point := range segment {
+				samples[index] = pathSample{
+					Time: contour.Time, Longitude: point.Longitude, Latitude: point.Latitude,
+				}
+			}
+			value, times, err := timedMultiLineGeometryFromSegmentsWithTimeOrder(
+				[][]pathSample{sampleSphericalMapPath(samples)}, false,
+			)
+			if err != nil {
+				return nil, fmt.Errorf("geojson: greatest-time-line: %w", err)
+			}
+			lineProperties := cloneProperties(contourProperties)
+			lineProperties["times"] = times
+			features = append(features, newFeature(
+				lunarOccultationEvent, "greatest-time-line", value, lineProperties,
+			))
+		}
+	}
+	return features, nil
+}
+
 func appendOccultationBoundaryLine(
 	features []feature,
 	role string,
@@ -1526,6 +1566,9 @@ func validateStarOccultationPathData(path moon.StarOccultationPath) error {
 	if err := validateOccultationContours("visibility contours", path.VisibilityContours, path.Start.Time, path.End.Time); err != nil {
 		return err
 	}
+	if err := validateOccultationGreatestTimeContours(path.GreatestTimeContours, path.Start.Time, path.End.Time); err != nil {
+		return err
+	}
 	if len(path.NorthernLimit) != len(path.SouthernLimit) {
 		return fmt.Errorf("geojson: occultation northern and southern limits must have the same sample count")
 	}
@@ -1567,6 +1610,7 @@ func validatePlanetOccultationPathData(path moon.PlanetOccultationPath) error {
 		Complete: path.Complete, CenterLine: path.CenterLine,
 		NorthernLimit: path.NorthernLimit, SouthernLimit: path.SouthernLimit,
 		GreatestLimitSeparationKM: path.GreatestLimitSeparationKM,
+		GreatestTimeContours:      path.GreatestTimeContours,
 		BandContours:              path.PartialBandContours, VisibilityContours: path.PartialVisibilityContours,
 		RiseSetCurves: path.RiseSetCurves,
 		Step:          path.Step, TargetSpacingKM: path.TargetSpacingKM,
@@ -1649,6 +1693,35 @@ func validatePlanetOccultationPathData(path moon.PlanetOccultationPath) error {
 		return err
 	}
 	return validateOccultationFootprints("total compact band", path.TotalBandFootprints, path.TotalStart.Time, path.TotalEnd.Time)
+}
+
+func validateOccultationGreatestTimeContours(
+	contours []moon.OccultationGreatestTimeContour,
+	start, end time.Time,
+) error {
+	for contourIndex, contour := range contours {
+		if !finiteGeoJSON(contour.JDE) || contour.Time.IsZero() ||
+			contour.Time.Before(start.Add(-time.Millisecond)) || contour.Time.After(end.Add(time.Millisecond)) ||
+			len(contour.Segments) == 0 {
+			return fmt.Errorf("geojson: greatest-time contour[%d] has invalid time or branches", contourIndex)
+		}
+		for segmentIndex, segment := range contour.Segments {
+			if len(segment) < 2 {
+				return fmt.Errorf("geojson: greatest-time contour[%d] segment[%d] requires at least two points", contourIndex, segmentIndex)
+			}
+			for pointIndex, point := range segment {
+				name := fmt.Sprintf("greatest-time contour[%d] segment[%d] point[%d]", contourIndex, segmentIndex, pointIndex)
+				if err := validateOccultationPathPoint(name, point); err != nil {
+					return err
+				}
+				delta := point.Time.Sub(contour.Time)
+				if delta < -time.Millisecond || delta > time.Millisecond {
+					return fmt.Errorf("geojson: greatest-time contour[%d] segment[%d] times must match the contour", contourIndex, segmentIndex)
+				}
+			}
+		}
+	}
+	return nil
 }
 
 func validateOccultationContours(

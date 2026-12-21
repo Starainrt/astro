@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"math"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -28,25 +29,25 @@ var lunarPenumbralPhaseBaseline = []struct {
 	digest string
 	length int
 }{
-	{"2026-03-03 全食 960x640 zh CST", "4e83ea42b18c703bdde6715f572169d5", 243483},
-	{"2026-03-03 全食 960x640 en CST", "21696a72ec3bc77a21752e2d675a230b", 243544},
-	{"2026-03-03 全食 1200x800 zh UTC", "e5a72a8f0b73449f85b4e433f6054069", 247413},
-	{"2026-03-03 全食 1200x800 en UTC", "1a0386abae194bdbee0bd5c0cb7a5a15", 247482},
-	{"2025-03-14 全食 960x640 zh CST", "84c39bb9f893678c1cdf354ba8acf850", 250237},
-	{"2025-03-14 全食 1200x800 zh UTC", "dad36f434ba2bfd7369a430b6f00e567", 255213},
-	{"2026-03-03 北极投影 zh", "8ee2f75f0f7c617b136576635d908cb4", 159000},
-	{"2026-03-03 南极投影 zh", "931e502692cdc5b0d09e8f91629f1b2f", 84934},
-	{"2016-08-18 半影 1200x800 zh UTC", "6d9c60787cc1b703abdd13c4b75a2a92", 241387},
-	{"2029-01-01 全食 960x640 en CST", "95c0a9d618bda4c0510fa827e104ceaa", 231567},
-	{"2026-03-03 详细版 zh", "31795334a05621f3a5a0beff1b63b5bd", 270844},
-	{"2026-03-03 详细版 en", "c5ee0c76f875c3c5fe4a7ff29a90a653", 270992},
-	{"2029-01-01 详细版 zh", "b0521aa165454262df4344168c9100e9", 257156},
-	{"2016-08-18 详细版 en", "0c5fdc6c04f993504ae970c2e8861ccb", 261488},
+	{"2026-03-03 全食 960x640 zh CST", "d45a13f802d64517b492cd484d832cab", 243498},
+	{"2026-03-03 全食 960x640 en CST", "c646c281050fe35ea83d37449c5e3dec", 243560},
+	{"2026-03-03 全食 1200x800 zh UTC", "f47805104bd609599e79a2651346710c", 247428},
+	{"2026-03-03 全食 1200x800 en UTC", "eada8e6a37ab9d2e2a677f12a94a1699", 247498},
+	{"2025-03-14 全食 960x640 zh CST", "ebcb306f6dda5af51b8be09fc8cd4fe1", 250252},
+	{"2025-03-14 全食 1200x800 zh UTC", "39ad9f566cd2cd796306427d5cf6b7a7", 255228},
+	{"2026-03-03 北极投影 zh", "52796f1ace589efd75ef7aedade3b3f5", 159015},
+	{"2026-03-03 南极投影 zh", "eba42f5ecb56d3ebc1be3c6377ddd896", 84949},
+	{"2016-08-18 半影 1200x800 zh UTC", "660c8e1133d4cc51055e3f0a5d7db6a9", 241402},
+	{"2029-01-01 全食 960x640 en CST", "049b03dc0dc139978614e865794bd5cf", 231513},
+	{"2026-03-03 详细版 zh", "a5343b674eb6296c71551677a3aba6bf", 270859},
+	{"2026-03-03 详细版 en", "7f86a9d7a75b71c93f3da755e42968e4", 271008},
+	{"2029-01-01 详细版 zh", "668610f65df0e7f35392be1ef0affa4d", 257099},
+	{"2016-08-18 详细版 en", "819c51c6fcabfb477c823c86549507c7", 261504},
 }
 
 func TestLunarEclipseMapSVGDisablePenumbralPhaseRendersOnGo116386(t *testing.T) {
-	if !go116386() {
-		t.Skip("Go 1.16/386 only")
+	if !go116386() && runtime.GOARCH != "arm64" {
+		t.Skip("Go 1.16/386 or arm64 only")
 	}
 	for name, draw := range lunarPenumbralPhaseBaselineRenderers() {
 		doc, rendered := draw()
@@ -57,8 +58,8 @@ func TestLunarEclipseMapSVGDisablePenumbralPhaseRendersOnGo116386(t *testing.T) 
 }
 
 func TestLunarEclipseMapSVGDisablePenumbralPhaseMatchesBaseline(t *testing.T) {
-	if go116386() {
-		t.Skip("Go 1.16/386 的浮点格式化会改变 SVG 文本；字节基线由 Go 1.17+ 门禁覆盖")
+	if go116386() || runtime.GOARCH == "arm64" {
+		t.Skip("Go 1.16/386 或 arm64 的浮点舍入会改变 SVG 文本；字节基线由 amd64/386 门禁覆盖")
 	}
 	render := lunarPenumbralPhaseBaselineRenderers()
 	if len(render) != len(lunarPenumbralPhaseBaseline) {

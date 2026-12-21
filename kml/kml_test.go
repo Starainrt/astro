@@ -1,6 +1,7 @@
 package kml
 
 import (
+	"encoding/json"
 	"encoding/xml"
 	"math"
 	"regexp"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/starainrt/astro"
+	"github.com/starainrt/astro/basic"
 	"github.com/starainrt/astro/eclipse"
 	"github.com/starainrt/astro/geojson"
 	"github.com/starainrt/astro/moon"
@@ -636,6 +638,740 @@ func TestLibraryOutputHasNoGlobeSpanningEdge(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestLibraryOutputKeepsPolarSolarEclipseIsochrone(t *testing.T) {
+	date := time.Date(2029, time.June, 12, 0, 0, 0, 0, time.UTC)
+	level := time.Date(2029, time.June, 12, 4, 0, 0, 0, time.UTC)
+	partial, ok := eclipse.SolarEclipsePartialFootprintsNASABulletinSplitK(date, eclipse.SolarEclipsePartialFootprintOptions{
+		Step: 20 * time.Minute, BoundaryPoints: 24, DisableRiseSet: true,
+		GreatestTimeValues: []time.Time{level},
+	})
+	if !ok || len(partial.GreatestTimeContours) == 0 {
+		t.Fatal("expected the 2029-06-12 greatest-time contour")
+	}
+	data, err := geojson.MarshalSolarEclipse(partial, nil)
+	if err != nil {
+		t.Fatalf("MarshalSolarEclipse: %v", err)
+	}
+	root := convert(t, string(data), Options{})
+	lines := placemarksOfRole(root, "greatest-time-line")
+	if len(lines) == 0 {
+		t.Fatal("KML has no greatest-time lines")
+	}
+	maximumLatitude := 0.0
+	for _, line := range lines {
+		for _, coordinates := range lineCoordinatesOf(line.geometry) {
+			for _, position := range splitPositions(coordinates) {
+				maximumLatitude = math.Max(maximumLatitude, math.Abs(position[1]))
+			}
+		}
+	}
+	if maximumLatitude <= 88 {
+		t.Fatalf("greatest-time lines reach only %.3f° latitude", maximumLatitude)
+	}
+}
+
+func TestLibraryOutputKeepsPolarOccultationGreatestTimeIsochrone(t *testing.T) {
+	start := time.Date(2029, time.April, 19, 0, 0, 0, 0, time.UTC)
+	level := time.Date(2029, time.April, 19, 19, 5, 0, 0, time.UTC)
+	star := moon.StarCoordinate{
+		ID: "Eta Gem", RA: 95.7401, Dec: 22.5136,
+		Epoch: time.Date(2000, time.January, 1, 12, 0, 0, 0, time.UTC),
+		Frame: moon.CoordinateFrameJ2000,
+	}
+	paths, err := moon.FindStarOccultationPaths(start, start.Add(24*time.Hour), star, moon.OccultationPathOptions{
+		Step: 2 * time.Minute, DisableFootprints: true, DisableRiseSet: true,
+		GreatestTimeValues: []float64{basic.UTC2TT(basic.Date2JD(level))},
+	})
+	if err != nil || len(paths) != 1 {
+		t.Fatalf("FindStarOccultationPaths() paths=%d err=%v", len(paths), err)
+	}
+	data, err := geojson.MarshalStarOccultation(paths[0])
+	if err != nil {
+		t.Fatalf("MarshalStarOccultation: %v", err)
+	}
+	root := convert(t, string(data), Options{})
+	lines := placemarksOfRole(root, "greatest-time-line")
+	if len(lines) == 0 {
+		t.Fatal("KML has no occultation greatest-time isochrone")
+	}
+	maximumLatitude := 0.0
+	for _, line := range lines {
+		for _, coordinates := range lineCoordinatesOf(line.geometry) {
+			for _, position := range splitPositions(coordinates) {
+				maximumLatitude = math.Max(maximumLatitude, math.Abs(position[1]))
+			}
+		}
+	}
+	if maximumLatitude <= 88 {
+		t.Fatalf("occultation greatest-time lines reach only %.3f° latitude", maximumLatitude)
+	}
+}
+
+func TestPlanetOccultationKMLKeepsHighLatitudeGreatestTimeIsochrone(t *testing.T) {
+	start := time.Date(2023, time.October, 15, 0, 0, 0, 0, time.UTC)
+	paths, err := moon.FindPlanetOccultationPaths(start, start.Add(24*time.Hour), moon.OccultationMars,
+		moon.OccultationPathOptions{
+			Step: 2 * time.Minute, DisableFootprints: true, DisableRiseSet: true,
+			GreatestTimeStep: 15 * time.Minute,
+		})
+	if err != nil || len(paths) != 1 {
+		t.Fatalf("FindPlanetOccultationPaths() paths=%d err=%v", len(paths), err)
+	}
+	data, err := geojson.MarshalPlanetOccultation(paths[0])
+	if err != nil {
+		t.Fatalf("MarshalPlanetOccultation: %v", err)
+	}
+	root := convert(t, string(data), Options{})
+	lines := placemarksOfRole(root, "greatest-time-line")
+	if len(lines) == 0 {
+		t.Fatal("KML has no planetary occultation greatest-time isochrone")
+	}
+	maximumLatitude := 0.0
+	for _, line := range lines {
+		for _, coordinates := range lineCoordinatesOf(line.geometry) {
+			for _, position := range splitPositions(coordinates) {
+				maximumLatitude = math.Max(maximumLatitude, math.Abs(position[1]))
+			}
+		}
+	}
+	if maximumLatitude <= 88 {
+		t.Fatalf("planetary greatest-time lines reach only %.3f° latitude, want above 88°", maximumLatitude)
+	}
+}
+
+func TestLibraryOutputKeepsDirectPoleCrossingIsochrones(t *testing.T) {
+	t.Run("solar-2021-06-10", func(t *testing.T) {
+		date := time.Date(2021, time.June, 10, 0, 0, 0, 0, time.UTC)
+		level := time.Date(2021, time.June, 10, 11, 0, 50, 0, time.UTC)
+		partial, ok := eclipse.SolarEclipsePartialFootprintsNASABulletinSplitK(date, eclipse.SolarEclipsePartialFootprintOptions{
+			Step: 20 * time.Minute, BoundaryPoints: 24, DisableRiseSet: true,
+			GreatestTimeValues: []time.Time{level},
+		})
+		if !ok || len(partial.GreatestTimeContours) != 1 || len(partial.GreatestTimeContours[0].Segments) != 1 {
+			t.Fatalf("expected 1 polar contour branch, ok=%v contours=%d", ok, len(partial.GreatestTimeContours))
+		}
+		rawCount := len(partial.GreatestTimeContours[0].Segments[0])
+		data, err := geojson.MarshalSolarEclipse(partial, nil)
+		if err != nil {
+			t.Fatalf("MarshalSolarEclipse: %v", err)
+		}
+		root := convert(t, string(data), Options{})
+		lines := placemarksOfRole(root, "greatest-time-line")
+		if len(lines) == 0 || len(lines) > 2 {
+			t.Fatalf("got %d greatest-time-line placemarks, want 1 or 2 (antimeridian split)", len(lines))
+		}
+		totalPoints, maximumLatitude := 0, 0.0
+		var pieces [][][2]float64
+		for _, line := range lines {
+			for _, coordinates := range lineCoordinatesOf(line.geometry) {
+				positions := splitPositions(coordinates)
+				pieces = append(pieces, positions)
+				totalPoints += len(positions)
+				for _, position := range positions {
+					maximumLatitude = math.Max(maximumLatitude, math.Abs(position[1]))
+				}
+			}
+		}
+		if len(pieces) == 2 {
+			seamA := pieces[0][len(pieces[0])-1]
+			seamB := pieces[1][0]
+			if math.Abs(math.Abs(seamA[0])-180) > 1e-6 || math.Abs(math.Abs(seamB[0])-180) > 1e-6 || math.Abs(seamA[1]-seamB[1]) > 1e-6 {
+				t.Fatalf("two KML pieces do not meet at antimeridian seam: %v vs %v", seamA, seamB)
+			}
+		}
+		if maximumLatitude <= 89.5 {
+			t.Fatalf("polar solar isochrone reaches only %.3f°", maximumLatitude)
+		}
+		if totalPoints < rawCount {
+			t.Fatalf("polar solar isochrone lost vertices: got %d points, raw %d", totalPoints, rawCount)
+		}
+	})
+
+	t.Run("occultation-2029-04-19", func(t *testing.T) {
+		start := time.Date(2029, time.April, 19, 0, 0, 0, 0, time.UTC)
+		level := time.Date(2029, time.April, 19, 19, 3, 45, 0, time.UTC)
+		star := moon.StarCoordinate{
+			ID: "Eta Gem", RA: 95.7401, Dec: 22.5136,
+			Epoch: time.Date(2000, time.January, 1, 12, 0, 0, 0, time.UTC),
+			Frame: moon.CoordinateFrameJ2000,
+		}
+		paths, err := moon.FindStarOccultationPaths(start, start.Add(24*time.Hour), star, moon.OccultationPathOptions{
+			Step: 2 * time.Minute, DisableFootprints: true, DisableRiseSet: true,
+			GreatestTimeValues: []float64{basic.UTC2TT(basic.Date2JD(level))},
+		})
+		if err != nil || len(paths) != 1 || len(paths[0].GreatestTimeContours) != 1 || len(paths[0].GreatestTimeContours[0].Segments) != 1 {
+			t.Fatalf("expected 1 polar occultation contour branch, err=%v paths=%d", err, len(paths))
+		}
+		rawCount := len(paths[0].GreatestTimeContours[0].Segments[0])
+		data, err := geojson.MarshalStarOccultation(paths[0])
+		if err != nil {
+			t.Fatalf("MarshalStarOccultation: %v", err)
+		}
+		root := convert(t, string(data), Options{})
+		lines := placemarksOfRole(root, "greatest-time-line")
+		if len(lines) == 0 || len(lines) > 2 {
+			t.Fatalf("got %d greatest-time-line placemarks, want 1 or 2 (antimeridian split)", len(lines))
+		}
+		totalPoints, maximumLatitude := 0, 0.0
+		var pieces [][][2]float64
+		for _, line := range lines {
+			for _, coordinates := range lineCoordinatesOf(line.geometry) {
+				positions := splitPositions(coordinates)
+				pieces = append(pieces, positions)
+				totalPoints += len(positions)
+				for _, position := range positions {
+					maximumLatitude = math.Max(maximumLatitude, math.Abs(position[1]))
+				}
+			}
+		}
+		if len(pieces) == 2 {
+			seamA := pieces[0][len(pieces[0])-1]
+			seamB := pieces[1][0]
+			if math.Abs(math.Abs(seamA[0])-180) > 1e-6 || math.Abs(math.Abs(seamB[0])-180) > 1e-6 || math.Abs(seamA[1]-seamB[1]) > 1e-6 {
+				t.Fatalf("two KML pieces do not meet at antimeridian seam: %v vs %v", seamA, seamB)
+			}
+		}
+		if maximumLatitude <= 89.5 {
+			t.Fatalf("polar occultation isochrone reaches only %.3f°", maximumLatitude)
+		}
+		if totalPoints < rawCount {
+			t.Fatalf("polar occultation isochrone lost vertices: got %d points, raw %d", totalPoints, rawCount)
+		}
+	})
+}
+
+func TestMagnitudeAndGreatestTimeLinesStayVisibleAcrossTimeline(t *testing.T) {
+	date := time.Date(2029, time.June, 12, 0, 0, 0, 0, time.UTC)
+	partial, ok := eclipse.SolarEclipsePartialFootprintsNASABulletinSplitK(date, eclipse.SolarEclipsePartialFootprintOptions{
+		Step: 20 * time.Minute, BoundaryPoints: 24,
+		MagnitudeValues:  []float64{0.2},
+		GreatestTimeStep: 30 * time.Minute,
+	})
+	if !ok {
+		t.Fatal("expected the 2029-06-12 partial eclipse")
+	}
+	data, err := geojson.MarshalSolarEclipse(partial, nil)
+	if err != nil {
+		t.Fatalf("MarshalSolarEclipse: %v", err)
+	}
+	root := convert(t, string(data), Options{})
+	if root.Document.TimeSpan == nil {
+		t.Fatal("expected dynamic Document/TimeSpan")
+	}
+	for _, role := range []string{"magnitude-line", "greatest-time-line", "visibility-boundary"} {
+		items := placemarksOfRole(root, role)
+		if len(items) == 0 {
+			t.Fatalf("expected placemarks for %s", role)
+		}
+		for index, item := range items {
+			if item.TimeStamp != nil || item.TimeSpan != nil {
+				t.Fatalf("%s[%d] should have no time primitive so it stays visible, got TimeStamp=%+v TimeSpan=%+v",
+					role, index, item.TimeStamp, item.TimeSpan)
+			}
+		}
+	}
+	footprints := placemarksOfRole(root, "partial-footprint")
+	if len(footprints) < 2 {
+		t.Fatalf("expected multiple partial-footprint frames, got %d", len(footprints))
+	}
+	if footprints[0].TimeSpan == nil || footprints[0].TimeStamp != nil {
+		t.Fatalf("expected partial-footprint frames to use chained TimeSpan, got TimeSpan=%+v TimeStamp=%+v",
+			footprints[0].TimeSpan, footprints[0].TimeStamp)
+	}
+	if footprints[1].TimeSpan != nil && footprints[0].TimeSpan.End != footprints[1].TimeSpan.Begin {
+		t.Fatalf("expected adjacent footprint frames to chain cleanly: %+v -> %+v",
+			footprints[0].TimeSpan, footprints[1].TimeSpan)
+	}
+}
+
+func TestOccultationDynamicKMLKeepsReferenceLinesAndChainsFootprints(t *testing.T) {
+	start := time.Date(2029, time.April, 19, 0, 0, 0, 0, time.UTC)
+	star := moon.StarCoordinate{
+		ID: "Eta Gem", RA: 95.7401, Dec: 22.5136,
+		Epoch: time.Date(2000, time.January, 1, 12, 0, 0, 0, time.UTC),
+		Frame: moon.CoordinateFrameJ2000,
+	}
+	paths, err := moon.FindStarOccultationPaths(start, start.Add(24*time.Hour), star, moon.OccultationPathOptions{
+		Step: 10 * time.Minute, GreatestTimeStep: 30 * time.Minute,
+	})
+	if err != nil || len(paths) != 1 {
+		t.Fatalf("FindStarOccultationPaths() paths=%d err=%v", len(paths), err)
+	}
+	data, err := geojson.MarshalStarOccultation(paths[0])
+	if err != nil {
+		t.Fatalf("MarshalStarOccultation: %v", err)
+	}
+	root := convert(t, string(data), Options{})
+	for _, role := range []string{"center-line", "north-limit", "south-limit", "visibility-boundary", "greatest-time-line"} {
+		items := placemarksOfRole(root, role)
+		if len(items) == 0 {
+			t.Fatalf("expected placemarks for %s", role)
+		}
+		for index, item := range items {
+			if item.TimeStamp != nil || item.TimeSpan != nil {
+				t.Fatalf("%s[%d] should stay visible across timeline, got TimeStamp=%+v TimeSpan=%+v",
+					role, index, item.TimeStamp, item.TimeSpan)
+			}
+		}
+	}
+	footprints := placemarksOfRole(root, "occultation-footprint")
+	if len(footprints) < 2 {
+		t.Fatalf("expected multiple occultation-footprint frames, got %d", len(footprints))
+	}
+	if footprints[0].TimeSpan == nil || footprints[0].TimeStamp != nil {
+		t.Fatalf("expected occultation-footprint to use chained TimeSpan, got TimeSpan=%+v TimeStamp=%+v",
+			footprints[0].TimeSpan, footprints[0].TimeStamp)
+	}
+}
+
+func TestSolarEclipseCenterLineStaysVisibleAndSubphaseFootprintDoesNotStretch(t *testing.T) {
+	input := collection(
+		feature("solar-eclipse", "center-line",
+			`{"type":"MultiLineString","coordinates":[[[10,20],[11,21]]]}`,
+			`"times":[["2026-08-12T17:00:00Z","2026-08-12T18:30:00Z"]]`),
+		feature("solar-eclipse", "central-shadow-footprint",
+			`{"type":"LineString","coordinates":[[10,20],[10.1,20],[10.1,20.1],[10,20]]}`,
+			`"time":"2026-08-12T17:00:00Z"`),
+		feature("solar-eclipse", "central-shadow-footprint",
+			`{"type":"LineString","coordinates":[[11,21],[11.1,21],[11.1,21.1],[11,21]]}`,
+			`"time":"2026-08-12T17:10:00Z"`),
+		feature("solar-eclipse", "partial-footprint",
+			`{"type":"LineString","coordinates":[[0,10],[1,10],[1,11],[0,10]]}`,
+			`"time":"2026-08-12T15:30:00Z"`),
+		feature("solar-eclipse", "partial-footprint",
+			`{"type":"LineString","coordinates":[[20,30],[21,30],[21,31],[20,30]]}`,
+			`"time":"2026-08-12T19:50:00Z"`),
+	)
+	root := convert(t, input, Options{})
+	for _, item := range placemarksOfRole(root, "center-line") {
+		if item.TimeStamp != nil || item.TimeSpan != nil {
+			t.Fatalf("solar-eclipse center-line should stay visible, got TimeStamp=%+v TimeSpan=%+v",
+				item.TimeStamp, item.TimeSpan)
+		}
+	}
+	central := placemarksOfRole(root, "central-shadow-footprint")
+	if len(central) != 2 {
+		t.Fatalf("got %d central-shadow-footprint placemarks, want 2", len(central))
+	}
+	if central[0].TimeSpan == nil || central[0].TimeSpan.End != "2026-08-12T17:10:00Z" {
+		t.Fatalf("central[0] TimeSpan=%+v, want end at 17:10", central[0].TimeSpan)
+	}
+	if central[1].TimeSpan != nil || central[1].TimeStamp == nil {
+		t.Fatalf("central[1] should not stretch to document latest 19:50, got TimeSpan=%+v TimeStamp=%+v",
+			central[1].TimeSpan, central[1].TimeStamp)
+	}
+}
+
+func TestMergedSingleFrameFootprintsDoNotChainAcrossEvents(t *testing.T) {
+	input := collection(
+		feature("solar-eclipse", "partial-footprint",
+			`{"type":"LineString","coordinates":[[0,10],[1,10],[1,11],[0,10]]}`,
+			`"time":"2026-08-12T17:00:00Z"`),
+		feature("solar-eclipse", "partial-footprint",
+			`{"type":"LineString","coordinates":[[20,30],[21,30],[21,31],[20,30]]}`,
+			`"time":"2027-08-02T10:00:00Z"`),
+	)
+	root := convert(t, input, Options{})
+	footprints := placemarksOfRole(root, "partial-footprint")
+	if len(footprints) != 2 {
+		t.Fatalf("got %d partial-footprint placemarks, want 2", len(footprints))
+	}
+	for index, item := range footprints {
+		if item.TimeSpan != nil || item.TimeStamp == nil {
+			t.Fatalf("footprint[%d] should not chain across multi-day event gap: TimeSpan=%+v TimeStamp=%+v",
+				index, item.TimeSpan, item.TimeStamp)
+		}
+	}
+}
+
+func TestMergedOccultationFootprintsWithinSixHoursDoNotChainAcrossTargets(t *testing.T) {
+	input := collection(
+		feature("lunar-occultation", "occultation-footprint",
+			`{"type":"LineString","coordinates":[[0,10],[1,10],[1,11],[0,10]]}`,
+			`"target_type":"star","target_id":"HIP 1","time":"2029-04-19T15:00:00Z"`),
+		feature("lunar-occultation", "occultation-footprint",
+			`{"type":"LineString","coordinates":[[20,30],[21,30],[21,31],[20,30]]}`,
+			`"target_type":"star","target_id":"HIP 2","time":"2029-04-19T18:22:00Z"`),
+	)
+	root := convert(t, input, Options{})
+	footprints := placemarksOfRole(root, "occultation-footprint")
+	if len(footprints) != 2 {
+		t.Fatalf("got %d occultation-footprint placemarks, want 2", len(footprints))
+	}
+	for index, item := range footprints {
+		if item.TimeSpan != nil || item.TimeStamp == nil {
+			t.Fatalf("footprint[%d] should not chain across distinct targets: TimeSpan=%+v TimeStamp=%+v",
+				index, item.TimeSpan, item.TimeStamp)
+		}
+	}
+}
+
+func TestOccultationFootprintsWithoutTargetIDKeepTimestamps(test *testing.T) {
+	for _, sample := range []struct {
+		name  string
+		props string
+	}{
+		{"empty", `"target_type":"star","target_id":"",`},
+		{"blank", `"target_type":"star","target_id":" \t",`},
+		{"missing", `"target_type":"star",`},
+		{"non-string", `"target_type":"star","target_id":1,`},
+		{"no target metadata", ""},
+	} {
+		test.Run(sample.name, func(subtest *testing.T) {
+			times := []string{"2029-04-19T20:31:00Z", "2029-04-20T00:14:00Z"}
+			input := collection(
+				feature("lunar-occultation", "occultation-footprint", lineGeometry, sample.props+`"time":"`+times[0]+`"`),
+				feature("lunar-occultation", "occultation-footprint", lineGeometry, sample.props+`"time":"`+times[1]+`"`),
+			)
+			items := placemarksOfRole(convert(subtest, input, Options{}), "occultation-footprint")
+			if len(items) != len(times) {
+				subtest.Fatalf("got %d footprints, want %d", len(items), len(times))
+			}
+			for index, item := range items {
+				if item.TimeSpan != nil || item.TimeStamp == nil || item.TimeStamp.When != times[index] {
+					subtest.Fatalf("footprint[%d] TimeSpan=%+v TimeStamp=%+v, want only %s", index, item.TimeSpan, item.TimeStamp, times[index])
+				}
+			}
+		})
+	}
+}
+
+func TestAnonymousFootprintDoesNotExtendNamedTargetTail(test *testing.T) {
+	input := collection(
+		feature("lunar-occultation", "occultation-footprint", lineGeometry, `"target_type":"star","target_id":"A","time":"2029-04-19T20:30:00Z"`),
+		feature("lunar-occultation", "occultation-footprint", lineGeometry, `"target_type":"star","target_id":"A","time":"2029-04-19T20:31:00Z"`),
+		feature("lunar-occultation", "occultation-footprint", lineGeometry, `"target_type":"star","target_id":"","time":"2029-04-19T20:31:30Z"`),
+	)
+	items := placemarksOfRole(convert(test, input, Options{}), "occultation-footprint")
+	if len(items) != 3 {
+		test.Fatalf("got %d footprints, want 3", len(items))
+	}
+	if span := items[0].TimeSpan; span == nil || span.Begin != "2029-04-19T20:30:00Z" || span.End != "2029-04-19T20:31:00Z" {
+		test.Fatalf("first named footprint should span one minute, got %+v", span)
+	}
+	if items[1].TimeSpan != nil || items[1].TimeStamp == nil || items[1].TimeStamp.When != "2029-04-19T20:31:00Z" {
+		test.Fatalf("named tail should stop at 20:31, got TimeSpan=%+v TimeStamp=%+v", items[1].TimeSpan, items[1].TimeStamp)
+	}
+}
+
+func TestPlanetOccultationTotalFootprintEndsAtTotalEnd(t *testing.T) {
+	start := time.Date(2025, time.February, 1, 0, 0, 0, 0, time.UTC)
+	for _, step := range []time.Duration{2 * time.Minute, 5 * time.Minute} {
+		t.Run(step.String(), func(t *testing.T) {
+			paths, err := moon.FindPlanetOccultationPaths(start, start.Add(24*time.Hour), moon.OccultationSaturn,
+				moon.OccultationPathOptions{
+					DisableFootprints:        true,
+					IncludeFootprintTimeline: true,
+					FootprintTimelineStep:    step,
+					DisableRiseSet:           true,
+				})
+			if err != nil || len(paths) != 1 {
+				t.Fatalf("FindPlanetOccultationPaths() paths=%d err=%v", len(paths), err)
+			}
+			data, err := geojson.MarshalPlanetOccultation(paths[0])
+			if err != nil {
+				t.Fatalf("MarshalPlanetOccultation: %v", err)
+			}
+			wantEnd := paths[0].TotalEnd.Time.UTC().Format(time.RFC3339Nano)
+			for _, tc := range []struct {
+				name      string
+				skipRoles []string
+			}{
+				{name: "full"},
+				{
+					name: "total-footprint-only",
+					skipRoles: []string{
+						"start", "greatest", "end", "total-start", "total-end",
+						"center-line", "north-limit", "south-limit", "north-total-limit", "south-total-limit",
+						"partial-band", "total-band", "partial-footprint", "visibility-boundary", "horizon-connector",
+					},
+				},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					root := convert(t, string(data), Options{SkipRoles: tc.skipRoles})
+					totals := placemarksOfRole(root, "total-footprint")
+					if len(totals) < 2 {
+						t.Fatalf("got %d total-footprint placemarks, want at least 2", len(totals))
+					}
+					last := totals[len(totals)-1]
+					if last.TimeSpan == nil || last.TimeSpan.End != wantEnd {
+						t.Fatalf("total-footprint last TimeSpan=%+v TimeStamp=%+v, want continuous TimeSpan ending at %q (partial end=%q)",
+							last.TimeSpan, last.TimeStamp, wantEnd, paths[0].End.Time.UTC().Format(time.RFC3339Nano))
+					}
+					if root.Document.TimeSpan == nil {
+						t.Fatal("expected Document/TimeSpan")
+					}
+					docEnd, err := time.Parse(time.RFC3339Nano, root.Document.TimeSpan.End)
+					if err != nil {
+						t.Fatalf("parse Document/TimeSpan/end %q: %v", root.Document.TimeSpan.End, err)
+					}
+					if docEnd.Before(paths[0].TotalEnd.Time.UTC()) {
+						t.Fatalf("Document/TimeSpan/end=%q precedes total-footprint end %q",
+							root.Document.TimeSpan.End, wantEnd)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestSameTargetFootprintsDoNotCrossDeclaredPhaseEnd(t *testing.T) {
+	input := collection(
+		feature("lunar-occultation", "total-footprint", lineGeometry, `"target_type":"planet","target_id":"Saturn","time":"2025-02-01T05:00:00Z"`),
+		feature("lunar-occultation", "total-end", `{"type":"Point","coordinates":[10,20]}`, `"target_type":"planet","target_id":"Saturn","time":"2025-02-01T05:05:00Z"`),
+		feature("lunar-occultation", "total-footprint", lineGeometry, `"target_type":"planet","target_id":"Saturn","time":"2025-02-01T05:30:00Z"`),
+		feature("lunar-occultation", "total-end", `{"type":"Point","coordinates":[11,21]}`, `"target_type":"planet","target_id":"Saturn","time":"2025-02-01T05:35:00Z"`),
+	)
+	totals := placemarksOfRole(convert(t, input, Options{}), "total-footprint")
+	if len(totals) != 2 {
+		t.Fatalf("got %d total-footprint placemarks, want 2", len(totals))
+	}
+	if totals[0].TimeSpan == nil || totals[0].TimeSpan.End != "2025-02-01T05:05:00Z" {
+		t.Fatalf("first total-footprint crossed phase end: TimeSpan=%+v TimeStamp=%+v", totals[0].TimeSpan, totals[0].TimeStamp)
+	}
+	if totals[1].TimeSpan == nil || totals[1].TimeSpan.End != "2025-02-01T05:35:00Z" {
+		t.Fatalf("second total-footprint TimeSpan=%+v TimeStamp=%+v, want end at 05:35", totals[1].TimeSpan, totals[1].TimeStamp)
+	}
+}
+
+func TestSampleAtExactPhaseEndKeepsTimestampWithoutBridgingNextEvent(t *testing.T) {
+	input := collection(
+		feature("lunar-occultation", "total-footprint", lineGeometry, `"target_type":"planet","target_id":"Saturn","time":"2025-02-01T05:00:00Z"`),
+		feature("lunar-occultation", "total-footprint", lineGeometry, `"target_type":"planet","target_id":"Saturn","time":"2025-02-01T05:05:00Z"`),
+		feature("lunar-occultation", "total-end", `{"type":"Point","coordinates":[10,20]}`, `"target_type":"planet","target_id":"Saturn","time":"2025-02-01T05:05:00Z"`),
+		feature("lunar-occultation", "total-footprint", lineGeometry, `"target_type":"planet","target_id":"Saturn","time":"2025-02-01T05:30:00Z"`),
+		feature("lunar-occultation", "total-end", `{"type":"Point","coordinates":[11,21]}`, `"target_type":"planet","target_id":"Saturn","time":"2025-02-01T05:35:00Z"`),
+	)
+	totals := placemarksOfRole(convert(t, input, Options{}), "total-footprint")
+	if len(totals) != 3 {
+		t.Fatalf("got %d total-footprint placemarks, want 3", len(totals))
+	}
+	if totals[0].TimeSpan == nil || totals[0].TimeSpan.End != "2025-02-01T05:05:00Z" {
+		t.Fatalf("totals[0] TimeSpan=%+v, want end at 05:05", totals[0].TimeSpan)
+	}
+	if totals[1].TimeSpan != nil || totals[1].TimeStamp == nil || totals[1].TimeStamp.When != "2025-02-01T05:05:00Z" {
+		t.Fatalf("exact phase-end frame should keep TimeStamp at 05:05, got TimeSpan=%+v TimeStamp=%+v",
+			totals[1].TimeSpan, totals[1].TimeStamp)
+	}
+}
+
+func TestSolarEclipseCentralShadowFootprintEndsAtU4WithoutGap(t *testing.T) {
+	date := time.Date(2009, time.July, 22, 0, 0, 0, 0, time.UTC)
+	for _, step := range []time.Duration{time.Minute, 2 * time.Minute, 5 * time.Minute} {
+		t.Run(step.String(), func(t *testing.T) {
+			partial, ok := eclipse.SolarEclipsePartialFootprints(date, eclipse.SolarEclipsePartialFootprintOptions{
+				Step: 20 * time.Minute, CentralShadowStep: step, BoundaryPoints: 24, DisableRiseSet: true,
+			})
+			if !ok || len(partial.CentralShadowFootprints) < 2 {
+				t.Fatalf("expected central-shadow footprints for 2009-07-22")
+			}
+			data, err := geojson.MarshalSolarEclipse(partial, nil)
+			if err != nil {
+				t.Fatalf("MarshalSolarEclipse: %v", err)
+			}
+			root := convert(t, string(data), Options{})
+			shadows := placemarksOfRole(root, "central-shadow-footprint")
+			if len(shadows) < 2 {
+				t.Fatalf("got %d central-shadow-footprint placemarks, want at least 2", len(shadows))
+			}
+			for index := 0; index < len(shadows)-1; index++ {
+				if shadows[index].TimeSpan == nil {
+					t.Fatalf("shadow[%d] missing TimeSpan", index)
+				}
+				nextBegin := ""
+				if shadows[index+1].TimeSpan != nil {
+					nextBegin = shadows[index+1].TimeSpan.Begin
+				} else if shadows[index+1].TimeStamp != nil {
+					nextBegin = shadows[index+1].TimeStamp.When
+				}
+				if shadows[index].TimeSpan.End != nextBegin {
+					t.Fatalf("gap between shadow[%d] (%+v) and shadow[%d] (%q)",
+						index, shadows[index].TimeSpan, index+1, nextBegin)
+				}
+			}
+			wantEnd := partial.U4.Time.UTC().Format(time.RFC3339Nano)
+			last := shadows[len(shadows)-1]
+			var gotEnd string
+			if last.TimeSpan != nil {
+				gotEnd = last.TimeSpan.End
+			} else if last.TimeStamp != nil {
+				gotEnd = last.TimeStamp.When
+			}
+			if gotEnd != wantEnd {
+				t.Fatalf("last central-shadow-footprint TimeSpan=%+v TimeStamp=%+v, want end at U4 %q",
+					last.TimeSpan, last.TimeStamp, wantEnd)
+			}
+		})
+	}
+}
+
+func TestSolarEclipseFootprintsKeepPhaseEndsWhenGeoJSONSkipsGreatest(t *testing.T) {
+	for _, sample := range []struct {
+		name            string
+		date            time.Time
+		requireSpanTail bool
+	}{
+		{"2009-07-22", time.Date(2009, time.July, 22, 0, 0, 0, 0, time.UTC), false},
+		{"2014-04-29", time.Date(2014, time.April, 29, 0, 0, 0, 0, time.UTC), true},
+	} {
+		t.Run(sample.name, func(t *testing.T) {
+			partial, ok := eclipse.SolarEclipsePartialFootprints(sample.date, eclipse.SolarEclipsePartialFootprintOptions{
+				Step: 20 * time.Minute, CentralShadowStep: 2 * time.Minute, BoundaryPoints: 24, DisableRiseSet: true,
+			})
+			if !ok || len(partial.Footprints) < 2 || len(partial.CentralShadowFootprints) < 2 {
+				t.Fatalf("expected partial and central-shadow footprints for %s", sample.name)
+			}
+			data, err := geojson.MarshalSolarEclipseWithOptions(partial, nil, geojson.SolarEclipseOptions{
+				SkipRoles: []string{"greatest"},
+			})
+			if err != nil {
+				t.Fatalf("MarshalSolarEclipseWithOptions: %v", err)
+			}
+			root := convert(t, string(data), Options{})
+			for _, tc := range []struct {
+				role    string
+				wantEnd string
+			}{
+				{"partial-footprint", partial.Eclipse.PartialEndOnEarth.UTC().Format(time.RFC3339Nano)},
+				{"central-shadow-footprint", partial.U4.Time.UTC().Format(time.RFC3339Nano)},
+			} {
+				items := placemarksOfRole(root, tc.role)
+				if len(items) < 2 {
+					t.Fatalf("%s: got %d placemarks, want at least 2", tc.role, len(items))
+				}
+				last := items[len(items)-1]
+				if sample.requireSpanTail && last.TimeSpan == nil {
+					t.Fatalf("%s: expected continuous tail TimeSpan ending at %q, got TimeStamp=%+v",
+						tc.role, tc.wantEnd, last.TimeStamp)
+				}
+				var gotEnd string
+				if last.TimeSpan != nil {
+					gotEnd = last.TimeSpan.End
+				} else if last.TimeStamp != nil {
+					gotEnd = last.TimeStamp.When
+				}
+				if gotEnd != tc.wantEnd {
+					t.Fatalf("%s: last end=%q (TimeSpan=%+v TimeStamp=%+v), want %q",
+						tc.role, gotEnd, last.TimeSpan, last.TimeStamp, tc.wantEnd)
+				}
+			}
+		})
+	}
+}
+
+func TestMergedMixedStepAndSparseSolarFootprintsStayContinuous(t *testing.T) {
+	p2009, ok := eclipse.SolarEclipsePartialFootprints(time.Date(2009, time.July, 22, 0, 0, 0, 0, time.UTC),
+		eclipse.SolarEclipsePartialFootprintOptions{Step: 20 * time.Minute, CentralShadowStep: time.Minute, BoundaryPoints: 24, DisableRiseSet: true})
+	if !ok {
+		t.Fatal("expected 2009-07-22 eclipse")
+	}
+	p2024, ok := eclipse.SolarEclipsePartialFootprints(time.Date(2024, time.April, 8, 0, 0, 0, 0, time.UTC),
+		eclipse.SolarEclipsePartialFootprintOptions{Step: 20 * time.Minute, CentralShadowStep: 5 * time.Minute, BoundaryPoints: 24, DisableRiseSet: true})
+	if !ok {
+		t.Fatal("expected 2024-04-08 eclipse")
+	}
+	d1, err := geojson.MarshalSolarEclipse(p2009, nil)
+	if err != nil {
+		t.Fatalf("MarshalSolarEclipse 2009: %v", err)
+	}
+	d2, err := geojson.MarshalSolarEclipse(p2024, nil)
+	if err != nil {
+		t.Fatalf("MarshalSolarEclipse 2024: %v", err)
+	}
+	var c1, c2 struct {
+		Features []json.RawMessage `json:"features"`
+	}
+	if err := json.Unmarshal(d1, &c1); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(d2, &c2); err != nil {
+		t.Fatal(err)
+	}
+	merged, err := json.Marshal(map[string]interface{}{
+		"type":     "FeatureCollection",
+		"features": append(c1.Features, c2.Features...),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := convert(t, string(merged), Options{})
+	var spans2024, stamps2024 int
+	for _, item := range placemarksOfRole(root, "central-shadow-footprint") {
+		if item.TimeSpan != nil && strings.HasPrefix(item.TimeSpan.Begin, "2024-") {
+			spans2024++
+		} else if item.TimeStamp != nil && strings.HasPrefix(item.TimeStamp.When, "2024-") {
+			stamps2024++
+		}
+	}
+	if spans2024 < 30 || stamps2024 > 1 {
+		t.Fatalf("merged 2024 central-shadow-footprint broke into stamps: spans=%d stamps=%d", spans2024, stamps2024)
+	}
+
+	sparse, ok := eclipse.SolarEclipsePartialFootprints(time.Date(2024, time.April, 8, 0, 0, 0, 0, time.UTC),
+		eclipse.SolarEclipsePartialFootprintOptions{Step: 90 * time.Minute, CentralShadowStep: 90 * time.Minute, BoundaryPoints: 24, DisableRiseSet: true})
+	if !ok {
+		t.Fatal("expected sparse 2024-04-08 eclipse")
+	}
+	ds, err := geojson.MarshalSolarEclipse(sparse, nil)
+	if err != nil {
+		t.Fatalf("MarshalSolarEclipse sparse: %v", err)
+	}
+	shadows := placemarksOfRole(convert(t, string(ds), Options{}), "central-shadow-footprint")
+	if len(shadows) < 2 {
+		t.Fatalf("got %d sparse central-shadow-footprint placemarks, want >= 2", len(shadows))
+	}
+	for index := 0; index < len(shadows)-1; index++ {
+		if shadows[index].TimeSpan == nil {
+			t.Fatalf("sparse shadow[%d] missing TimeSpan", index)
+		}
+		nextBegin := ""
+		if shadows[index+1].TimeSpan != nil {
+			nextBegin = shadows[index+1].TimeSpan.Begin
+		} else if shadows[index+1].TimeStamp != nil {
+			nextBegin = shadows[index+1].TimeStamp.When
+		}
+		if shadows[index].TimeSpan.End != nextBegin {
+			t.Fatalf("gap between sparse shadow[%d] (%+v) and shadow[%d] (%q)",
+				index, shadows[index].TimeSpan, index+1, nextBegin)
+		}
+	}
+}
+
+func TestCustomEventPreservesThirdPartyTimeSemantics(t *testing.T) {
+	input := collection(
+		feature("custom", "north-limit", lineGeometry, `"time":"2026-08-12T17:00:00Z"`),
+		feature("custom", "partial-footprint", lineGeometry, `"time":"2026-08-12T17:00:00Z"`),
+		feature("custom", "partial-footprint", lineGeometry, `"time":"2026-08-12T17:10:00Z"`),
+	)
+	root := convert(t, input, Options{})
+	limits := placemarksOfRole(root, "north-limit")
+	if len(limits) != 1 || limits[0].TimeStamp == nil || limits[0].TimeStamp.When != "2026-08-12T17:00:00Z" {
+		t.Fatalf("custom/north-limit should keep TimeStamp, got %+v", limits)
+	}
+	footprints := placemarksOfRole(root, "partial-footprint")
+	if len(footprints) != 2 {
+		t.Fatalf("got %d custom/partial-footprint placemarks, want 2", len(footprints))
+	}
+	for index, item := range footprints {
+		if item.TimeSpan != nil || item.TimeStamp == nil {
+			t.Fatalf("custom/partial-footprint[%d] should keep independent TimeStamp, got TimeSpan=%+v TimeStamp=%+v",
+				index, item.TimeSpan, item.TimeStamp)
+		}
+	}
+}
+
+func TestNoTimesSolarCenterLineWithoutLabelHasEmptyName(t *testing.T) {
+	input := collection(
+		feature("solar-eclipse", "center-line",
+			`{"type":"MultiLineString","coordinates":[[[10,20],[11,21]]]}`,
+			`"times":[["2026-08-12T17:00:00Z","2026-08-12T18:30:00Z"]]`),
+	)
+	items := placemarksOfRole(convert(t, input, Options{NoTimes: true}), "center-line")
+	if len(items) != 1 || items[0].Name != "" {
+		t.Fatalf("NoTimes solar-eclipse/center-line without label should have empty name, got %+v", items)
 	}
 }
 

@@ -574,6 +574,9 @@ func marshalSolarEclipse(
 			solarEclipseEvent, "partial-footprint", value, footprintProperties,
 		))
 	}
+	if !partial.Eclipse.PartialEndOnEarth.IsZero() {
+		setLastFeatureProperty(features, "partial-footprint", "partial_end_on_earth", formatTime(partial.Eclipse.PartialEndOnEarth))
+	}
 
 	if value, source, ok, err := solarPartialBandGeometry(geometryPartial, module); err != nil {
 		return nil, fmt.Errorf("geojson: solar partial band: %w", err)
@@ -595,6 +598,9 @@ func marshalSolarEclipse(
 	)
 	if err != nil {
 		return nil, err
+	}
+	if !partial.U4.Time.IsZero() {
+		setLastFeatureProperty(features, "central-shadow-footprint", "central_shadow_end_on_earth", formatTime(partial.U4.Time))
 	}
 	bandFootprints := solarCentralBandFootprints(partial)
 	// Keep the densest shadow footprints selected by solarCentralBandFootprints.
@@ -866,6 +872,9 @@ func marshalSolarEclipse(
 		Latitude:  partial.Eclipse.GreatestLatitude,
 	}
 	greatestProperties := solarEclipseMetadata(partial.Eclipse)
+	if !partial.U4.Time.IsZero() {
+		greatestProperties["central_shadow_end_on_earth"] = formatTime(partial.U4.Time)
+	}
 	if central != nil {
 		greatest = solarPathSample(central.Greatest)
 		greatestProperties["width_km"] = central.Greatest.WidthKM
@@ -4535,6 +4544,15 @@ func solarPathSamples(points []eclipsecore.SolarEclipsePathPoint) []pathSample {
 		samples[index] = solarPathSample(point)
 	}
 	return samples
+}
+
+func setLastFeatureProperty(features []feature, role, key string, value interface{}) {
+	for index := len(features) - 1; index >= 0; index-- {
+		if features[index].Properties["role"] == role {
+			features[index].Properties[key] = value
+			return
+		}
+	}
 }
 
 func solarPathSample(point eclipsecore.SolarEclipsePathPoint) pathSample {

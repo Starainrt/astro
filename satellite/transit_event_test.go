@@ -154,7 +154,7 @@ func TestTransitEventsTangentExternal(t *testing.T) {
 		if err != nil || len(events) != 1 {
 			t.Fatal(events, err)
 		}
-		want := [][2]float64{{-127.23044733785623, 37.6252944138834}, {25.874415140740812, 61.39183368494252}}
+		want := [][2]float64{{-127.23033320042755, 37.625294423117218}, {25.874529287264327, 61.391833667690882}}
 		for i, p := range []TransitPathPoint{events[0].StartPoint, events[0].EndPoint} {
 			d, _ := transitInverse(want[i][0], want[i][1], p.Longitude, p.Latitude)
 			if d > .01 {

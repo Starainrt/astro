@@ -136,6 +136,8 @@ if ok {
 - `NoTimes`：不输出任何时间元素，生成静态叠加图层。
 - `NoLookAt`：不输出默认 `Document/LookAt` 初始视角。
 
+月掩足迹按 `target_type` 和 `target_id` 分组衔接相邻帧。要连续播放同一颗恒星的足迹，请为它设置稳定且唯一的 `StarCoordinate.ID`。如果 `target_id` 缺失、不是字符串或仅含空白（包括空串），各帧保留独立的 `<TimeStamp>`，不推断帧间的可见时段。
+
 ## 地图投影
 
 日食、月食、月掩与卫星的 SVG 地图共用四档投影（仅影响 SVG 表达，不改变底层 WGS84 坐标）：

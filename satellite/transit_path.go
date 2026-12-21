@@ -14,24 +14,36 @@ type TransitPath struct {
 	StartHorizon, EndHorizon          []GeoPoint
 }
 
-func transitDirect(lon, lat, bearing, distance float64) GeoPoint {
-	alpha := bearing * degreesToRadians
+type transitDirectContext struct {
+	lon, su, cu, tanU, b, flatteningNumerator, flatteningDenominator float64
+}
+
+func newTransitDirectContext(lon, lat float64) transitDirectContext {
 	phi := lat * degreesToRadians
 	u := math.Atan((1 - earthFlattening) * math.Tan(phi))
 	su, cu := math.Sincos(u)
-	sa := cu * math.Sin(alpha)
-	ca2 := 1 - sa*sa
 	b := earthRadiusKM * (1 - earthFlattening)
-	sigma1 := math.Atan2(math.Tan(u), math.Cos(alpha))
-	usq := ca2 * (earthRadiusKM*earthRadiusKM - b*b) / (b * b)
+	return transitDirectContext{
+		lon: lon, su: su, cu: cu, tanU: math.Tan(u), b: b,
+		flatteningNumerator:   earthRadiusKM*earthRadiusKM - b*b,
+		flatteningDenominator: b * b,
+	}
+}
+
+func (c transitDirectContext) direct(bearing, distance float64) GeoPoint {
+	alpha := bearing * degreesToRadians
+	sa := c.cu * math.Sin(alpha)
+	ca2 := 1 - sa*sa
+	sigma1 := math.Atan2(c.tanU, math.Cos(alpha))
+	usq := ca2 * c.flatteningNumerator / c.flatteningDenominator
 	aa := 1 + usq/16384*(4096+usq*(-768+usq*(320-175*usq)))
 	bb := usq / 1024 * (256 + usq*(-128+usq*(74-47*usq)))
-	sigma := distance / (b * aa)
+	sigma := distance / (c.b * aa)
 	for i := 0; i < 100; i++ {
 		cs := math.Cos(2*sigma1 + sigma)
 		ss, cc := math.Sincos(sigma)
 		delta := bb * ss * (cs + bb/4*(cc*(-1+2*cs*cs)-bb/6*cs*(-3+4*ss*ss)*(-3+4*cs*cs)))
-		next := distance/(b*aa) + delta
+		next := distance/(c.b*aa) + delta
 		if math.Abs(next-sigma) < 1e-13 {
 			sigma = next
 			break
@@ -39,17 +51,21 @@ func transitDirect(lon, lat, bearing, distance float64) GeoPoint {
 		sigma = next
 	}
 	ss, cc := math.Sincos(sigma)
-	tmp := su*ss - cu*cc*math.Cos(alpha)
-	p := math.Atan2(su*cc+cu*ss*math.Cos(alpha), (1-earthFlattening)*math.Sqrt(sa*sa+tmp*tmp))
-	lambda := math.Atan2(ss*math.Sin(alpha), cu*cc-su*ss*math.Cos(alpha))
-	c := earthFlattening / 16 * ca2 * (4 + earthFlattening*(4-3*ca2))
+	tmp := c.su*ss - c.cu*cc*math.Cos(alpha)
+	p := math.Atan2(c.su*cc+c.cu*ss*math.Cos(alpha), (1-earthFlattening)*math.Sqrt(sa*sa+tmp*tmp))
+	lambda := math.Atan2(ss*math.Sin(alpha), c.cu*cc-c.su*ss*math.Cos(alpha))
+	coefficient := earthFlattening / 16 * ca2 * (4 + earthFlattening*(4-3*ca2))
 	cs := math.Cos(2*sigma1 + sigma)
-	l := lambda - (1-c)*earthFlattening*sa*(sigma+c*ss*(cs+c*cc*(-1+2*cs*cs)))
-	longitude := math.Remainder(lon+l/degreesToRadians, 360)
+	l := lambda - (1-coefficient)*earthFlattening*sa*(sigma+coefficient*ss*(cs+coefficient*cc*(-1+2*cs*cs)))
+	longitude := math.Remainder(c.lon+l/degreesToRadians, 360)
 	if longitude <= -180 {
 		longitude = 180
 	}
 	return GeoPoint{longitude, p / degreesToRadians}
+}
+
+func transitDirect(lon, lat, bearing, distance float64) GeoPoint {
+	return newTransitDirectContext(lon, lat).direct(bearing, distance)
 }
 func transitHorizon(target [3]float64, minimum float64, join TransitPathPoint) ([]GeoPoint, error) {
 	lon, lat, _ := geographicPosition(target)

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/starainrt/astro"
+	"github.com/starainrt/astro/basic"
 	"github.com/starainrt/astro/internal/svgchart"
 )
 
@@ -17,8 +18,12 @@ func TestTransitLocalSVG(t *testing.T) {
 	if !ok {
 		t.Fatal("Beijing 2012 render failed")
 	}
+	c1, c4 := "一触 06:10:13", "四触 12:49:17"
+	if basic.GetEphemerisModel() == basic.EphemerisLegacy {
+		c1, c4 = "一触 06:10:12", "四触 12:49:16"
+	}
 	for _, want := range []string{"金星凌日站心图", `class="transit-track"`, "transit-planet-c1", "transit-planet-c2",
-		"transit-planet-g", "transit-planet-c3", "transit-planet-c4", "一触 06:10:13", "四触 12:49:17"} {
+		"transit-planet-g", "transit-planet-c3", "transit-planet-c4", c1, c4} {
 		if !strings.Contains(chart, want) {
 			t.Fatalf("Beijing: missing %s", want)
 		}
@@ -57,7 +62,7 @@ func TestTransitLocalSVG(t *testing.T) {
 	for _, match := range regexp.MustCompile(`class="transit-event-label" x="([0-9.-]+)" y="([0-9.-]+)"[^>]*text-anchor="(\w+)">([^<]*)<`).FindAllStringSubmatch(chart, -1) {
 		x, _ := strconv.ParseFloat(match[1], 64)
 		y, _ := strconv.ParseFloat(match[2], 64)
-		if box := svgchart.LabelTextBox(x, y, 11, match[4], match[3]); box.X < 30 || box.X+box.Width > 960-344 {
+		if box := svgchart.LabelTextBox(x, y, 11, match[4], match[3]); box.X < 30-1e-9 || box.X+box.Width > 960-344+1e-9 {
 			t.Fatalf("Beijing 2032: label %q leaves the disk frame (box x %.1f..%.1f)", match[4], box.X, box.X+box.Width)
 		}
 	}

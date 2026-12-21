@@ -1,6 +1,7 @@
 package svg
 
 import (
+	"github.com/starainrt/astro/basic"
 	"github.com/starainrt/astro/satellite"
 	"crypto/md5"
 	"encoding/json"
@@ -328,23 +329,39 @@ func mapBaselineCases(t *testing.T) []struct {
 	}
 }
 func TestTransitMapSVGBaselineConsistency(t *testing.T) {
-	if runtime.GOARCH == "386" && strings.HasPrefix(runtime.Version(), "go1.16") {
+	if runtime.GOARCH == "arm64" || (runtime.GOARCH == "386" && strings.HasPrefix(runtime.Version(), "go1.16")) {
 		t.Skip("platform byte baseline")
 	}
 	expected := map[string]struct {
 		length int
 		digest string
 	}{
-		"map-equirect-zh-nearby": {336891, "2e217ffd26ae65f625e8c025207a1930"},
-		"map-equirect-en":        {328990, "a7162227622b331c4cac33483408a759"},
-		"map-polar-zh":           {120598, "415ad70281e4fb100c4fa40b91062dff"},
-		"map-seam-zh":            {309828, "2b73be05dc9eefbc982aa5b6a4e6a163"},
-		"map-geo-long-en":        {314288, "ef6504bbebdd0fa6a3a017eacba49f7d"},
+		"map-equirect-zh-nearby": {336890, "87f8ccf8c10653a5e34f785c347531ab"},
+		"map-equirect-en":        {328990, "4f46a9837dc6b46ce9cc34ecce020e8b"},
+		"map-polar-zh":           {120598, "2e6ae6023289070c9aa7bf1ed0a4408f"},
+		"map-seam-zh":            {309828, "33b66fe364077a4f5ee8f0f2083b19ee"},
+		"map-geo-long-en":        {314288, "3fa1dd6fe5d576491bc596e6d1421777"},
 	}
-	if runtime.GOARCH == "386" {
+	if basic.GetEphemerisModel() == basic.EphemerisLegacy {
+		expected = map[string]struct {
+			length int
+			digest string
+		}{
+			"map-equirect-zh-nearby": {336891, "08fa44f08a6a10c4d008dbf9fea29590"},
+			"map-equirect-en":        {328990, "b1bb4d65d831b6ff45b1b45b46a54092"},
+			"map-polar-zh":           {120517, "ea6bb96fac089b89a3201ea0e594ecbe"},
+			"map-seam-zh":            {309828, "776ce31f14bd7bf29afd7566110d8ce8"},
+			"map-geo-long-en":        {314332, "d8669f4c286b81d575237295904ed25b"},
+		}
+		if runtime.GOARCH == "386" {
+			baseline := expected["map-geo-long-en"]
+			baseline.digest = "4dbe8ad34e6ab5bf7b9e1f5be7b1228d"
+			expected["map-geo-long-en"] = baseline
+		}
+	} else if runtime.GOARCH == "386" {
 		// math.Pow 所用的 Exp 在 386 上有平台舍入差异。
 		baseline := expected["map-geo-long-en"]
-		baseline.digest = "abd010e61f81a2aa0a3809c23fb6615c"
+		baseline.digest = "6298d126c70a1fba9f789b06154acc89"
 		expected["map-geo-long-en"] = baseline
 	}
 	for _, v := range mapBaselineCases(t) {

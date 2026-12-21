@@ -130,11 +130,12 @@ type folder struct {
 }
 
 type placemark struct {
-	Name         string        `xml:"name,omitempty"`
-	TimeStamp    *timeStamp    `xml:"TimeStamp,omitempty"`
-	TimeSpan     *timeSpan     `xml:"TimeSpan,omitempty"`
-	StyleURL     string        `xml:"styleUrl,omitempty"`
-	ExtendedData *extendedData `xml:"ExtendedData,omitempty"`
+	Name         string          `xml:"name,omitempty"`
+	TimeStamp    *timeStamp      `xml:"TimeStamp,omitempty"`
+	TimeSpan     *timeSpan       `xml:"TimeSpan,omitempty"`
+	StyleURL     string          `xml:"styleUrl,omitempty"`
+	ExtendedData *extendedData   `xml:"ExtendedData,omitempty"`
+	chainKey     footprintTarget `xml:"-"`
 	geometry
 }
 
@@ -365,6 +366,7 @@ func buildDocument(collection *rawCollection, options Options) (*document, error
 	}
 	var lookAtGroups []roleGeometry
 	var earliest, latest time.Time
+	phaseEnds := collectFootprintPhaseEnds(features, collection.TimeScale)
 	drawn := 0
 	for _, feature := range kept {
 		ref := styleRef{event: feature.event, role: feature.role}
@@ -407,7 +409,16 @@ func buildDocument(collection *rawCollection, options Options) (*document, error
 		if len(eventCount) > 1 && ref.event != "" {
 			name = localizedEvent(ref.event, language) + " · " + name
 		}
-		built.Folders = append(built.Folders, folder{Name: name, Placemarks: folderKeys[ref]})
+		items := folderKeys[ref]
+		if !options.NoTimes && animatedFootprintRole(ref.event, ref.role) {
+			chainFootprintTimeSpans(items, ref.event, ref.role, phaseEnds)
+			for _, item := range items {
+				if item.TimeSpan != nil {
+					latest = maxTime(latest, item.TimeSpan.End)
+				}
+			}
+		}
+		built.Folders = append(built.Folders, folder{Name: name, Placemarks: items})
 	}
 
 	refs := make([]styleRef, 0, len(styles))
@@ -558,10 +569,189 @@ func satelliteTrajectory(event, role string) bool {
 	return false
 }
 
+func alwaysVisibleContour(event, role string) bool {
+	if event != eventSolarEclipse && event != eventLunarOccultation {
+		return false
+	}
+	switch role {
+	case "center-line", "magnitude-line", "magnitude-one-envelope", "greatest-time-line",
+		"visibility-boundary", "north-limit", "south-limit", "north-total-limit", "south-total-limit",
+		"horizon-connector":
+		return true
+	}
+	return false
+}
+
+func animatedFootprintRole(event, role string) bool {
+	if event != eventSolarEclipse && event != eventLunarOccultation {
+		return false
+	}
+	switch role {
+	case "partial-footprint", "total-footprint", "central-shadow-footprint", "occultation-footprint":
+		return true
+	}
+	return false
+}
+
+type footprintPhaseKey struct {
+	event  string
+	target footprintTarget
+	role   string
+}
+
+type footprintTarget struct {
+	kind string
+	id   string
+}
+
+func footprintChainKey(props map[string]interface{}) footprintTarget {
+	targetType, _ := props["target_type"].(string)
+	targetID, _ := props["target_id"].(string)
+	return footprintTarget{kind: targetType, id: targetID}
+}
+
+func collectFootprintPhaseEnds(features []preparedFeature, timeScale string) map[footprintPhaseKey][]time.Time {
+	ends := map[footprintPhaseKey][]time.Time{}
+	add := func(event string, target footprintTarget, role string, at time.Time) {
+		if at.IsZero() {
+			return
+		}
+		key := footprintPhaseKey{event: event, target: target, role: role}
+		ends[key] = append(ends[key], at.UTC())
+	}
+	parseEnd := func(raw string) time.Time {
+		normalized, err := normalizeWhen(raw, timeScale)
+		if err != nil {
+			return time.Time{}
+		}
+		parsed, err := time.Parse(time.RFC3339Nano, normalized)
+		if err != nil {
+			return time.Time{}
+		}
+		return parsed.UTC()
+	}
+	for _, feature := range features {
+		target := footprintChainKey(feature.props)
+		switch feature.event {
+		case eventLunarOccultation:
+			switch feature.role {
+			case "end":
+				add(eventLunarOccultation, target, "partial-footprint", feature.latest)
+				add(eventLunarOccultation, target, "occultation-footprint", feature.latest)
+			case "total-end":
+				add(eventLunarOccultation, target, "total-footprint", feature.latest)
+			}
+		case eventSolarEclipse:
+			if raw, ok := feature.props["partial_end_on_earth"].(string); ok && raw != "" {
+				add(eventSolarEclipse, target, "partial-footprint", parseEnd(raw))
+			}
+			if raw, ok := feature.props["central_shadow_end_on_earth"].(string); ok && raw != "" {
+				add(eventSolarEclipse, target, "central-shadow-footprint", parseEnd(raw))
+			}
+		}
+	}
+	for key, values := range ends {
+		sort.Slice(values, func(i, j int) bool { return values[i].Before(values[j]) })
+		unique := values[:0]
+		for _, value := range values {
+			if len(unique) == 0 || !value.Equal(unique[len(unique)-1]) {
+				unique = append(unique, value)
+			}
+		}
+		ends[key] = unique
+	}
+	return ends
+}
+
+// chainFootprintTimeSpans 按事件实例与阶段分组后把逐帧瞬时足迹衔接为相邻 TimeSpan，并用各阶段真实结束时刻收尾。
+func chainFootprintTimeSpans(items []placemark, event, role string, phaseEnds map[footprintPhaseKey][]time.Time) {
+	groups := map[footprintTarget][]int{}
+	for index, item := range items {
+		if item.TimeStamp == nil || item.TimeSpan != nil {
+			continue
+		}
+		if event == eventLunarOccultation && strings.TrimSpace(item.chainKey.id) == "" {
+			continue
+		}
+		groups[item.chainKey] = append(groups[item.chainKey], index)
+	}
+	for target, indices := range groups {
+		chainFootprintGroup(items, indices, phaseEnds[footprintPhaseKey{event: event, target: target, role: role}])
+	}
+}
+
+func chainFootprintGroup(items []placemark, indices []int, phaseEnds []time.Time) {
+	const maxFootprintChainGap = 6 * time.Hour
+	type stamp struct {
+		raw string
+		at  time.Time
+	}
+	seen := map[string]struct{}{}
+	stamps := make([]stamp, 0, len(indices))
+	for _, index := range indices {
+		raw := items[index].TimeStamp.When
+		if _, ok := seen[raw]; ok {
+			continue
+		}
+		at, err := time.Parse(time.RFC3339Nano, raw)
+		if err != nil {
+			continue
+		}
+		seen[raw] = struct{}{}
+		stamps = append(stamps, stamp{raw: raw, at: at})
+	}
+	if len(stamps) < 2 {
+		return
+	}
+	sort.Slice(stamps, func(i, j int) bool { return stamps[i].at.Before(stamps[j].at) })
+	gaps := make([]time.Duration, len(stamps)-1)
+	for i := 0; i < len(stamps)-1; i++ {
+		gaps[i] = stamps[i+1].at.Sub(stamps[i].at)
+	}
+	maxGap := maxFootprintChainGap
+	nextEnd := make(map[string]string, len(stamps))
+	for i := 0; i < len(stamps); i++ {
+		var phaseEnd time.Time
+		for _, endAt := range phaseEnds {
+			if !endAt.Before(stamps[i].at) {
+				phaseEnd = endAt
+				break
+			}
+		}
+		if !phaseEnd.IsZero() && phaseEnd.Equal(stamps[i].at) {
+			continue
+		}
+		if i < len(stamps)-1 && gaps[i] <= maxGap {
+			// 已知阶段终点早于下一帧时优先截断到阶段终点，避免跨过同一目标的阶段边界。
+			if !phaseEnd.IsZero() && phaseEnd.Before(stamps[i+1].at) {
+				nextEnd[stamps[i].raw] = phaseEnd.UTC().Format(time.RFC3339Nano)
+			} else {
+				nextEnd[stamps[i].raw] = stamps[i+1].raw
+			}
+			continue
+		}
+		if i == 0 || gaps[i-1] > maxGap {
+			continue
+		}
+		if !phaseEnd.IsZero() && phaseEnd.Sub(stamps[i].at) <= maxGap && (i == len(stamps)-1 || !phaseEnd.After(stamps[i+1].at)) {
+			nextEnd[stamps[i].raw] = phaseEnd.UTC().Format(time.RFC3339Nano)
+		}
+	}
+	for _, index := range indices {
+		begin := items[index].TimeStamp.When
+		if end, ok := nextEnd[begin]; ok {
+			items[index].TimeSpan = &timeSpan{Begin: begin, End: end}
+			items[index].TimeStamp = nil
+		}
+	}
+}
+
 func placemarksFor(feature preparedFeature, styleID string, documentEntries map[string]string, noTimes, filled bool) ([]placemark, error) {
 	entries := encodeProperties(feature.props, true)
 	delete(entries, "times")
-	if feature.timed && !noTimes {
+	// 食分线、等时线与日食/月掩星路径线是全过程静态参考线，不写 TimeStamp，避免动态播放时被时间轴隐藏。
+	omitTime := noTimes || alwaysVisibleContour(feature.event, feature.role)
+	if feature.timed && !omitTime {
 		// time 已经变成 TimeStamp，不再重复写进 ExtendedData。
 		delete(entries, "time")
 	}
@@ -580,15 +770,17 @@ func placemarksFor(feature preparedFeature, styleID string, documentEntries map[
 		if value.empty() {
 			continue
 		}
-		current := placemark{StyleURL: "#" + styleID, geometry: value}
+		current := placemark{StyleURL: "#" + styleID, chainKey: footprintChainKey(feature.props), geometry: value}
 		var vertexTimes []string
 		if when := uniformWhen(group); when != "" {
-			if !noTimes {
+			if !omitTime {
 				vertexTimes = group[0].times
 				current.TimeSpan = group[0].span
 				if current.TimeSpan == nil {
 					current.TimeStamp = &timeStamp{When: when}
 				}
+				current.Name = placemarkName(feature.props, group[0].when)
+			} else if !noTimes && alwaysVisibleContour(feature.event, feature.role) {
 				current.Name = placemarkName(feature.props, group[0].when)
 			} else if label, ok := feature.props["label"].(string); ok && label != "" {
 				current.Name = label
@@ -1488,7 +1680,7 @@ func paletteStyle(event, role string) Style {
 			return Style{LineColor: ColorRed, FillColor: redFill, LineWidth: 1.5}
 		}
 	case "greatest-time-line":
-		if event == eventSolarEclipse {
+		if event == eventSolarEclipse || event == eventLunarOccultation {
 			return Style{LineColor: ColorGreen, LineWidth: 2}
 		}
 	case "magnitude-line", "magnitude-one-envelope":
@@ -1802,6 +1994,12 @@ var satelliteRoleNames = map[string][2]string{
 }
 
 func localizedRole(event, role, language string) string {
+	if event == eventLunarOccultation && role == "greatest-time-line" {
+		if language == "en" {
+			return "Greatest-occultation-time isochrone"
+		}
+		return "掩甚等时线"
+	}
 	if event == "satellite-transit" {
 		if name, ok := satelliteRoleNames[role]; ok {
 			if language == "en" {

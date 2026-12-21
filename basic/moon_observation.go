@@ -225,10 +225,7 @@ func moonRiseSetOnCivilDay(candidate, slope, civilDayStart, longitude, latitude,
 	localTimeZone, zenithShift, height float64, isRise bool, fallbackErr error, instances ...*Instance) (float64, error) {
 	inst := instanceValue(instances)
 
-	if eventRiseSetCandidateValid(candidate, civilDayStart, slope, isRise) {
-		return candidate, nil
-	}
-	return eventDirectionalRiseSetSearch(civilDayStart, isRise, fallbackErr, func(outputJD float64) float64 {
+	return eventRiseSetOnCivilDay(candidate, slope, civilDayStart, isRise, fallbackErr, func(outputJD float64) float64 {
 		localJD := outputJD + localTimeZone/24 - originalTimeZone/24
 		return moonRiseSetResidual(localJD, longitude, latitude, localTimeZone, zenithShift, height, -1, inst)
 	})
@@ -290,13 +287,18 @@ func MoonTimeAngleWithInstance(jd, lon, lat, tz float64, inst *Instance) float64
 
 // GetMoonRiseTimeWithInstance 用指定星历实例求值；inst 为 nil 时用进程当前模型 / evaluation with an explicit instance; nil uses the process model.
 func GetMoonRiseTimeWithInstance(julianDay, longitude, latitude, timeZone, zenithShift, height float64, inst *Instance) (float64, error) {
+	candidate, slope, err := moonRiseTimeEstimate(julianDay, longitude, latitude, timeZone, zenithShift, height, inst)
+	return moonRiseSetOnCivilDay(candidate, slope, math.Floor(julianDay)+0.5, longitude, latitude,
+		timeZone, longitude/15, zenithShift, height, true, err, inst)
+}
+
+func moonRiseTimeEstimate(julianDay, longitude, latitude, timeZone, zenithShift, height float64, inst *Instance) (float64, float64, error) {
 	if !isFiniteFloat(julianDay) || !isFiniteFloat(longitude) || !isFiniteFloat(latitude) || !isFiniteFloat(timeZone) || !isFiniteFloat(zenithShift) || !isFiniteFloat(height) {
-		return 0, ErrInvalidObservationInput
+		return math.NaN(), math.NaN(), ErrInvalidObservationInput
 	}
 	originalTimeZone := timeZone
 	timeZone = longitude / 15
 	var timeToMeridian float64
-	civilDayStart := math.Floor(julianDay) + 0.5
 	// 时间分界线以传入的时区为准，不用当地时区，否则 0 时的判断会出错。
 	julianDay = math.Floor(julianDay) + 0.5
 	estimatedTime := julianDay
@@ -332,8 +334,7 @@ func GetMoonRiseTimeWithInstance(julianDay, longitude, latitude, timeZone, zenit
 	if !(currentResidual < -10 && math.Abs(latitude) < 60) {
 		if currentResidual > 0 {
 			// 下中天仍在地平线上：当日无落下（也无可升起），口径见 moonRiseSetOnCivilDay。
-			return moonRiseSetOnCivilDay(math.NaN(), math.NaN(), civilDayStart, longitude, latitude,
-				originalTimeZone, timeZone, zenithShift, height, true, ErrNeverSet, inst)
+			return math.NaN(), math.NaN(), ErrNeverSet
 		}
 		checkTime := estimatedTime + 12.0/24.0 + 6.0/15.0/24.0
 		checkAngle := MoonTimeAngleWithInstance(checkTime, longitude, latitude, timeZone, inst)
@@ -343,8 +344,7 @@ func GetMoonRiseTimeWithInstance(julianDay, longitude, latitude, timeZone, zenit
 		checkTime += (360 - checkAngle) * 4.0 / 60.0 / 24.0
 		if moonRiseSetResidual(checkTime, longitude, latitude, timeZone, zenithShift, height, -1, inst) < 0 {
 			// 上中天仍在地平线下：当日无升起。
-			return moonRiseSetOnCivilDay(math.NaN(), math.NaN(), civilDayStart, longitude, latitude,
-				originalTimeZone, timeZone, zenithShift, height, true, ErrNeverRise, inst)
+			return math.NaN(), math.NaN(), ErrNeverRise
 		}
 	}
 
@@ -368,19 +368,23 @@ func GetMoonRiseTimeWithInstance(julianDay, longitude, latitude, timeZone, zenit
 	// 使用牛顿迭代法求精确解
 	estimatedTime, slope := moonRiseSetResidualIteration(estimatedTime, longitude, latitude, timeZone, zenithShift, height, 0.00002, inst)
 	estimatedTime = estimatedTime - timeZone/24 + originalTimeZone/24
-	return moonRiseSetOnCivilDay(estimatedTime, slope, civilDayStart, longitude, latitude,
-		originalTimeZone, timeZone, zenithShift, height, true, nil, inst)
+	return estimatedTime, slope, nil
 }
 
 // GetMoonSetTimeWithInstance 用指定星历实例求值；inst 为 nil 时用进程当前模型 / evaluation with an explicit instance; nil uses the process model.
 func GetMoonSetTimeWithInstance(julianDay, longitude, latitude, timeZone, zenithShift, height float64, inst *Instance) (float64, error) {
+	candidate, slope, err := moonSetTimeEstimate(julianDay, longitude, latitude, timeZone, zenithShift, height, inst)
+	return moonRiseSetOnCivilDay(candidate, slope, math.Floor(julianDay)+0.5, longitude, latitude,
+		timeZone, longitude/15, zenithShift, height, false, err, inst)
+}
+
+func moonSetTimeEstimate(julianDay, longitude, latitude, timeZone, zenithShift, height float64, inst *Instance) (float64, float64, error) {
 	if !isFiniteFloat(julianDay) || !isFiniteFloat(longitude) || !isFiniteFloat(latitude) || !isFiniteFloat(timeZone) || !isFiniteFloat(zenithShift) || !isFiniteFloat(height) {
-		return 0, ErrInvalidObservationInput
+		return math.NaN(), math.NaN(), ErrInvalidObservationInput
 	}
 	originalTimeZone := timeZone
 	timeZone = longitude / 15
 	var timeToMeridian float64
-	civilDayStart := math.Floor(julianDay) + 0.5
 	// 时间分界线以传入的时区为准，不用当地时区，否则 0 时的判断会出错。
 	julianDay = math.Floor(julianDay) + 0.5
 	estimatedTime := julianDay
@@ -417,16 +421,14 @@ func GetMoonSetTimeWithInstance(julianDay, longitude, latitude, timeZone, zenith
 	if !(currentResidual > 10 && math.Abs(latitude) < 60) {
 		if currentResidual < 0 {
 			// 上中天仍在地平线下：当日无升起，也就无落下。
-			return moonRiseSetOnCivilDay(math.NaN(), math.NaN(), civilDayStart, longitude, latitude,
-				originalTimeZone, timeZone, zenithShift, height, false, ErrNeverRise, inst)
+			return math.NaN(), math.NaN(), ErrNeverRise
 		}
 		checkTime := estimatedTime + 12.0/24.0 + 6.0/15.0/24.0
 		angleSubtraction := 180 - MoonTimeAngleWithInstance(checkTime, longitude, latitude, timeZone, inst)
 		checkTime += angleSubtraction * 4.0 / 60.0 / 24.0
 		if moonRiseSetResidual(checkTime, longitude, latitude, timeZone, zenithShift, height, -1, inst) > 0 {
 			// 下中天仍在地平线上：当日无落下。
-			return moonRiseSetOnCivilDay(math.NaN(), math.NaN(), civilDayStart, longitude, latitude,
-				originalTimeZone, timeZone, zenithShift, height, false, ErrNeverSet, inst)
+			return math.NaN(), math.NaN(), ErrNeverSet
 		}
 	}
 
@@ -450,8 +452,7 @@ func GetMoonSetTimeWithInstance(julianDay, longitude, latitude, timeZone, zenith
 	// 使用牛顿迭代法求精确解
 	estimatedTime, slope := moonRiseSetResidualIteration(estimatedTime, longitude, latitude, timeZone, zenithShift, height, 0.00002, inst)
 	estimatedTime = estimatedTime - timeZone/24 + originalTimeZone/24
-	return moonRiseSetOnCivilDay(estimatedTime, slope, civilDayStart, longitude, latitude,
-		originalTimeZone, timeZone, zenithShift, height, false, nil, inst)
+	return estimatedTime, slope, nil
 }
 
 // heightFunction 高度函数类型定义，用于牛顿迭代法

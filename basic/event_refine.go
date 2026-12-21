@@ -5,7 +5,6 @@ import "math"
 const (
 	eventNewtonMaxIterations         = 24
 	eventDirectionalSearchIterations = 128
-	eventRiseSetScanStep             = 1.0 / 1440
 	// stationDerivativeStepDay 「留」精修用的中心差分步长（天）：更细的步长会被浮点相消噪声支配。
 	stationDerivativeStepDay = 0.01
 )
@@ -50,43 +49,53 @@ func eventRiseSetCandidateValid(candidate, civilDayStart, slope float64, isRise 
 	return slope < 0
 }
 
+func eventRiseSetRefine(seed, civilDayStart float64, isRise bool, residual func(float64) float64) (float64, bool) {
+	const derivativeStep = 0.000005
+	slope := math.NaN()
+	refined, ok := eventNewtonRefine(seed, 1e-7, func(jd float64) float64 {
+		slope = (residual(jd+derivativeStep) - residual(jd-derivativeStep)) / (2 * derivativeStep)
+		return residual(jd) / slope
+	})
+	return refined, ok && eventRiseSetCandidateValid(refined, civilDayStart, slope, isRise)
+}
+
+func eventRiseSetOnCivilDay(candidate, slope, civilDayStart float64, isRise bool, fallbackErr error,
+	residual func(float64) float64) (float64, error) {
+	if fallbackErr == ErrInvalidObservationInput {
+		return 0, fallbackErr
+	}
+	if eventRiseSetCandidateValid(candidate, civilDayStart, slope, isRise) {
+		return candidate, nil
+	}
+	if isFiniteFloat(candidate) && (candidate < civilDayStart || candidate >= civilDayStart+1) {
+		seed := candidate - math.Floor(candidate-civilDayStart)
+		// 落在民用日末尾时，当天开头可能还有更早一次同向事件，退回顺序扫描保证取首次。
+		if refined, ok := eventRiseSetRefine(seed, civilDayStart, isRise, residual); ok && refined < civilDayStart+0.95 {
+			return refined, nil
+		}
+	}
+	return eventDirectionalRiseSetSearch(civilDayStart, isRise, fallbackErr, residual)
+}
+
 func eventDirectionalRiseSetSearch(civilDayStart float64, isRise bool, fallbackErr error,
 	residual func(float64) float64) (float64, error) {
-	if !isFiniteFloat(civilDayStart) {
-		return 0, ErrInvalidObservationInput
+	result, err := altitudeResidualCrossing(civilDayStart, civilDayStart+1, 1e-10, residual)
+	if err != nil {
+		return 0, err
 	}
-
-	previousJD := civilDayStart
-	previousValue := residual(previousJD)
-	if !isFiniteFloat(previousValue) {
-		return 0, ErrInvalidObservationInput
+	eventJD := result.Set
+	if isRise {
+		eventJD = result.Rise
 	}
-	minimum, maximum := previousValue, previousValue
-	steps := int(math.Round(1 / eventRiseSetScanStep))
-	for i := 1; i <= steps; i++ {
-		currentJD := civilDayStart + float64(i)*eventRiseSetScanStep
-		currentValue := residual(currentJD)
-		if !isFiniteFloat(currentValue) {
-			return 0, ErrInvalidObservationInput
-		}
-		minimum = math.Min(minimum, currentValue)
-		maximum = math.Max(maximum, currentValue)
-		if eventCrossesDirection(previousValue, currentValue, isRise) {
-			eventJD := eventDirectionalBracketRefine(previousJD, currentJD, previousValue, currentValue, residual)
-			if eventJD < civilDayStart+1 {
-				return eventJD, nil
-			}
-		}
-		previousJD = currentJD
-		previousValue = currentValue
+	if isFiniteFloat(eventJD) && eventJD >= civilDayStart && eventJD < civilDayStart+1 {
+		return eventJD, nil
 	}
-
 	switch {
 	case fallbackErr != nil:
 		return 0, fallbackErr
-	case maximum < 0:
+	case result.MaxResidual < 0:
 		return 0, ErrNeverRise
-	case minimum > 0:
+	case result.MinResidual > 0:
 		return 0, ErrNeverSet
 	default:
 		return 0, ErrNotOnThisDate
@@ -100,15 +109,18 @@ func eventCrossesDirection(leftValue, rightValue float64, isRise bool) bool {
 	return leftValue >= 0 && rightValue <= 0 && leftValue != rightValue
 }
 
-func eventDirectionalBracketRefine(leftJD, rightJD, leftValue, rightValue float64, residual func(float64) float64) float64 {
+func eventDirectionalBracketRefine(leftJD, rightJD, leftValue, rightValue, tolerance float64, residual func(float64) float64) float64 {
 	if leftValue == 0 {
 		return leftJD
 	}
 	if rightValue == 0 {
 		return rightJD
 	}
-	for i := 0; i < 48; i++ {
+	for i := 0; i < 48 && rightJD-leftJD > tolerance; i++ {
 		middleJD := (leftJD + rightJD) / 2
+		if middleJD == leftJD || middleJD == rightJD {
+			return middleJD
+		}
 		middleValue := residual(middleJD)
 		if middleValue == 0 {
 			return middleJD
@@ -124,10 +136,6 @@ func eventDirectionalBracketRefine(leftJD, rightJD, leftValue, rightValue float6
 }
 
 // eventBracketSecantRoot 在已知异号的括号内用割线法（带中点兜底）求根。
-//
-// 与 eventDirectionalBracketRefine（固定 48 次二分）相比，割线法通常 5~8 次求值即可达到
-// 亚秒精度，适合「括号由廉价截断级数给出、抛光必须用全项级数」的两段式搜索。
-// 括号每一步都收缩，因此不会跑到括号外；括号端点同号或出现非有限值时返回 false。
 func eventBracketSecantRoot(leftJD, rightJD, leftValue, rightValue, tolerance float64,
 	fn func(float64) float64) (float64, bool) {
 	if leftValue == 0 {

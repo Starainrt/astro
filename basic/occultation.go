@@ -569,9 +569,8 @@ type OccultationGreatestTimeContour struct {
 	// Time is the instant matching JDE; for step-derived levels it is the original aligned instant,
 	// so a JDE round trip cannot truncate a whole-minute level into the previous minute.
 	Time time.Time
-	// Segments 是该时刻的连续等时线支路；一条支路两端止于月平线（几何地平，无蒙气差修正）或掩可见域边界，
-	// 纬度 ±88° 以上不再延拓，同一时刻可能有多条不相连的支路。
-	// Segments are continuous isochrone branches; each branch ends at the lunar horizon or the occultation-visibility boundary.
+	// Segments 是该时刻的连续等时线支路；支路止于几何月平线（无蒙气差修正）、掩可见域边界或极点附近的数值保护区，同一时刻可能有多条不相连的支路。
+	// Segments are continuous isochrone branches; each ends at the geometric lunar horizon without refraction, the occultation-visibility boundary, or the numerical guard near a pole.
 	Segments [][]OccultationPathPoint
 }
 

@@ -26,6 +26,53 @@ const (
 	greatestTimeContourBisectionIterations = 64
 )
 
+var greatestTimeContourPolarSeedLatitudes = [...]float64{86, 87, 88, 89, 89.5, 89.9}
+
+func greatestTimeContourBasis(longitude, latitude float64) (pos, east, north [3]float64) {
+	sinLon, cosLon := math.Sincos(longitude * rad)
+	sinLat, cosLat := math.Sincos(latitude * rad)
+	pos = [3]float64{cosLat * cosLon, cosLat * sinLon, sinLat}
+	east = [3]float64{-sinLon, cosLon, 0}
+	north = [3]float64{-sinLat * cosLon, -sinLat * sinLon, cosLat}
+	return pos, east, north
+}
+
+func greatestTimeContourTangent3D(longitude, latitude, east, north float64) [3]float64 {
+	_, e, n := greatestTimeContourBasis(longitude, latitude)
+	return [3]float64{
+		east*e[0] + north*n[0],
+		east*e[1] + north*n[1],
+		east*e[2] + north*n[2],
+	}
+}
+
+func greatestTimeContourDot3D(a, b [3]float64) float64 {
+	return a[0]*b[0] + a[1]*b[1] + a[2]*b[2]
+}
+
+// greatestTimeContourStepSphere 沿单位球面大圆前推局部东/北角距（度），避免极区经度奇异性。
+func greatestTimeContourStepSphere(longitude, latitude, eastDegrees, northDegrees float64) (float64, float64) {
+	angleDegrees := math.Hypot(eastDegrees, northDegrees)
+	if angleDegrees == 0 {
+		return longitude, latitude
+	}
+	pos, e, n := greatestTimeContourBasis(longitude, latitude)
+	dirEast, dirNorth := eastDegrees/angleDegrees, northDegrees/angleDegrees
+	dir := [3]float64{
+		dirEast*e[0] + dirNorth*n[0],
+		dirEast*e[1] + dirNorth*n[1],
+		dirEast*e[2] + dirNorth*n[2],
+	}
+	sinA, cosA := math.Sincos(angleDegrees * rad)
+	next := [3]float64{
+		pos[0]*cosA + dir[0]*sinA,
+		pos[1]*cosA + dir[1]*sinA,
+		pos[2]*cosA + dir[2]*sinA,
+	}
+	z := math.Max(-1, math.Min(1, next[2]))
+	return geodata.NormalizeLongitude(math.Atan2(next[1], next[0]) / rad), math.Asin(z) / rad
+}
+
 // greatestTimeContourDifference 优先用中心差分，一侧越界时退化为单侧差分。
 func greatestTimeContourDifference(center, positive, negative, step float64, positiveOK, negativeOK bool) (float64, bool) {
 	switch {
@@ -102,25 +149,42 @@ func greatestTimeContourUTCToTT(value time.Time) float64 {
 	return UTC2TT(Date2JD(value.UTC()))
 }
 
-// greatestTimeContourPointSegmentKM 返回点到折线段的距离，单位 km。
-// 段长只有 1–2 度，用局部等距圆柱近似即可，误差远小于覆盖容差。
-func greatestTimeContourPointSegmentKM(longitude, latitude, startLongitude, startLatitude, endLongitude, endLatitude float64) float64 {
-	cosine := math.Cos(latitude * rad)
-	toX := func(value float64) float64 {
-		return geodata.NormalizeLongitude(value-startLongitude) * rad * cosine * geodata.EarthKMPerDegree
+func greatestTimeContourCross3D(a, b [3]float64) [3]float64 {
+	return [3]float64{
+		a[1]*b[2] - a[2]*b[1],
+		a[2]*b[0] - a[0]*b[2],
+		a[0]*b[1] - a[1]*b[0],
 	}
-	toY := func(value float64) float64 { return (value - startLatitude) * geodata.EarthKMPerDegree }
-	pointX, pointY := toX(longitude), toY(latitude)
-	endX, endY := toX(endLongitude), toY(endLatitude)
-	lengthSquared := endX*endX + endY*endY
-	projection := 0.0
-	if lengthSquared > 0 {
-		projection = (pointX*endX + pointY*endY) / lengthSquared
-		if projection < 0 {
-			projection = 0
-		} else if projection > 1 {
-			projection = 1
+}
+
+func greatestTimeContourArcDegrees(a, b [3]float64) float64 {
+	dx, dy, dz := a[0]-b[0], a[1]-b[1], a[2]-b[2]
+	halfChord := 0.5 * math.Sqrt(dx*dx+dy*dy+dz*dz)
+	if halfChord >= 1 {
+		return 180
+	}
+	return 2 * math.Asin(halfChord) / rad
+}
+
+// greatestTimeContourPointSegmentKM 返回点到球面大圆弧段的距离（km）。
+func greatestTimeContourPointSegmentKM(longitude, latitude, startLongitude, startLatitude, endLongitude, endLatitude float64) float64 {
+	point, _, _ := greatestTimeContourBasis(longitude, latitude)
+	start, _, _ := greatestTimeContourBasis(startLongitude, startLatitude)
+	end, _, _ := greatestTimeContourBasis(endLongitude, endLatitude)
+	normal := greatestTimeContourCross3D(start, end)
+	normalSquared := greatestTimeContourDot3D(normal, normal)
+	if normalSquared > 1e-24 {
+		projScale := greatestTimeContourDot3D(point, normal) / normalSquared
+		projected := [3]float64{
+			point[0] - projScale*normal[0],
+			point[1] - projScale*normal[1],
+			point[2] - projScale*normal[2],
+		}
+		if greatestTimeContourDot3D(greatestTimeContourCross3D(start, projected), normal) >= 0 &&
+			greatestTimeContourDot3D(greatestTimeContourCross3D(projected, end), normal) >= 0 {
+			sine := math.Min(1, math.Abs(greatestTimeContourDot3D(point, normal))/math.Sqrt(normalSquared))
+			return (math.Asin(sine) / rad) * geodata.EarthKMPerDegree
 		}
 	}
-	return math.Hypot(pointX-projection*endX, pointY-projection*endY)
+	return math.Min(greatestTimeContourArcDegrees(point, start), greatestTimeContourArcDegrees(point, end)) * geodata.EarthKMPerDegree
 }

@@ -1,6 +1,6 @@
 package geojson_test
 
-// greatest-time-line 逐支路导出，time 与 jde 取自等时线本身，几何与支路逐点一致。
+// greatest-time-line 逐支路导出，time 与 jde 取自等时线本身，几何保留全部原始支路顶点。
 
 import (
 	"bytes"
@@ -51,7 +51,7 @@ func TestMarshalSolarEclipseGreatestTimeLines(t *testing.T) {
 	}{
 		{
 			name: "stepped-2021", date: time.Date(2021, time.June, 10, 0, 0, 0, 0, time.UTC),
-			options: stepped, wantMultiBranch: true,
+			options: stepped, wantMultiBranch: false,
 		},
 		{
 			name: "valued-2009-central", date: time.Date(2009, time.July, 22, 0, 0, 0, 0, location),
@@ -113,17 +113,23 @@ func TestMarshalSolarEclipseGreatestTimeLines(t *testing.T) {
 					if err := json.Unmarshal(line.Geometry.Coordinates, &coordinates); err != nil {
 						t.Fatalf("decode line %d: %v", lineIndex-1, err)
 					}
-					if len(coordinates) != 1 || len(coordinates[0]) != len(segment) {
+					if len(coordinates) == 0 || coordinateCount(coordinates) < len(segment) {
 						t.Fatalf("line %d coordinate lines=%d points=%d, branch points=%d",
 							lineIndex-1, len(coordinates), coordinateCount(coordinates), len(segment))
 					}
-					for pointIndex, point := range segment {
-						if coordinates[0][pointIndex][0] != point.Longitude ||
-							coordinates[0][pointIndex][1] != point.Latitude {
-							t.Fatalf("line %d point %d=(%v, %v), branch point=(%v, %v)",
-								lineIndex-1, pointIndex, coordinates[0][pointIndex][0],
-								coordinates[0][pointIndex][1], point.Longitude, point.Latitude)
+					flat := make([][]float64, 0, coordinateCount(coordinates))
+					for _, part := range coordinates {
+						flat = append(flat, part...)
+					}
+					cursor := 0
+					for _, point := range segment {
+						for cursor < len(flat) && (flat[cursor][0] != point.Longitude || flat[cursor][1] != point.Latitude) {
+							cursor++
 						}
+						if cursor == len(flat) {
+							t.Fatalf("line %d missing branch vertex (%v, %v)", lineIndex-1, point.Longitude, point.Latitude)
+						}
+						cursor++
 					}
 				}
 			}

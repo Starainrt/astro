@@ -120,7 +120,7 @@ func TestSatelliteExistingKMLConsistency(t *testing.T) {
 	for _, row := range []struct {
 		lang, hash string
 		size       int
-	}{{"zh", "11b88a3322591e4a7868fee6807aac47", 2170}, {"en", "de4d60102fd1a1371b5b0dbb9afe5706", 2206}} {
+	}{{"zh", "ad5be1dc4303884dafb5372e8d9f2091", 2114}, {"en", "f330a762956f8fd19f6ea5aafa4caf21", 2150}} {
 		got, err := FromGeoJSON(data, Options{Language: row.lang})
 		if err != nil || len(got) != row.size || fmt.Sprintf("%x", md5.Sum(got)) != row.hash {
 			t.Fatal(row.lang, err, len(got), fmt.Sprintf("%x", md5.Sum(got)))

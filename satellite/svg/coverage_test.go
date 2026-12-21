@@ -1,6 +1,7 @@
 package svg
 
 import (
+	"github.com/starainrt/astro/basic"
 	"github.com/starainrt/astro/internal/svgchart"
 	"github.com/starainrt/astro/satellite"
 	"crypto/md5"
@@ -1113,19 +1114,32 @@ func coverageSVGFillContains(path string, x, y float64) bool {
 }
 
 func TestCoverageSVGBaselineConsistency(t *testing.T) {
-	if runtime.GOARCH == "386" && strings.HasPrefix(runtime.Version(), "go1.16") {
+	if runtime.GOARCH == "arm64" || (runtime.GOARCH == "386" && strings.HasPrefix(runtime.Version(), "go1.16")) {
 		t.Skip("platform byte baseline")
 	}
 	expected := map[string]struct {
 		size int
 		md5  string
 	}{
-		"coverage-interval-zh":  {498537, "e1abc28ae6edfbdf924420510f2361b0"},
-		"coverage-interval-en":  {498186, "cf02e959ae3c32c7da4cbefa60d2aff7"},
-		"coverage-highlight-zh": {701289, "b392158404130049ed0691bc103959c1"},
-		"coverage-highlight-en": {700962, "e57b506ef86c85b91036bdec47e68439"},
-		"coverage-polar-zh":     {413572, "595b03b29a060093214dde1bff4091d7"},
-		"coverage-seam-zh":      {551275, "7460d91e3de1a2e525a0e6ddd25c58ce"},
+		"coverage-interval-zh":  {498537, "3b0cdbc9492b63cff7942b319f1b3b0c"},
+		"coverage-interval-en":  {498186, "0e9356d3632bc7573cc1263afb46622d"},
+		"coverage-highlight-zh": {701289, "0b354ea120b551738d499395a20f8625"},
+		"coverage-highlight-en": {700962, "b25f824af7fa0b902112b510934c5689"},
+		"coverage-polar-zh":     {413747, "9aa52df10508005bf3d03765599b9ff0"},
+		"coverage-seam-zh":      {551253, "7bd7d2d6e4efa861f7dbe1c6a712dbfe"},
+	}
+	if basic.GetEphemerisModel() == basic.EphemerisLegacy {
+		expected = map[string]struct {
+			size int
+			md5  string
+		}{
+			"coverage-interval-zh":  {498537, "a4360ba4f62737e20d5bc22992a2e3dc"},
+			"coverage-interval-en":  {498186, "8d80955ce5f6f85e5000c3a42764bdfa"},
+			"coverage-highlight-zh": {701289, "eb7fe0c7fa664e7bc97c20a90956f475"},
+			"coverage-highlight-en": {700962, "33d5a57a8a70723526988ee480fd02b3"},
+			"coverage-polar-zh":     {413747, "916f4238293abfbced1ae85dc0c19f0a"},
+			"coverage-seam-zh":      {551253, "b2b04f821373966b701c94e387e6b215"},
+		}
 	}
 	missing := false
 	for _, tc := range coverageBaselineCases(t) {

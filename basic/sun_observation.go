@@ -257,10 +257,7 @@ func sunRiseSetOnCivilDay(candidate, slope, civilDayStart, longitude, latitude, 
 	localTimeZone, zenithShift, height float64, isSunrise bool, n int, fallbackErr error, instances ...*Instance) (float64, error) {
 	inst := instanceValue(instances)
 
-	if eventRiseSetCandidateValid(candidate, civilDayStart, slope, isSunrise) {
-		return candidate, nil
-	}
-	return eventDirectionalRiseSetSearch(civilDayStart, isSunrise, fallbackErr, func(outputJD float64) float64 {
+	return eventRiseSetOnCivilDay(candidate, slope, civilDayStart, isSunrise, fallbackErr, func(outputJD float64) float64 {
 		localJD := outputJD + localTimeZone/24 - requestedTimeZone/24
 		return sunRiseSetResidual(localJD, longitude, latitude, localTimeZone, zenithShift, height, n, inst)
 	})
@@ -289,11 +286,15 @@ func GetSunSetTimeNWithInstance(julianDay, longitude, latitude, timeZone, zenith
 // calculateSunRiseSetTime 统一的日出日落计算函数
 func calculateSunRiseSetTime(julianDay, longitude, latitude, timeZone, zenithShift, height float64, isSunrise bool, instances ...*Instance) (float64, error) {
 	inst := instanceValue(instances)
+	candidate, slope, err := sunRiseSetEstimate(julianDay, longitude, latitude, timeZone, zenithShift, height, isSunrise, inst)
+	return sunRiseSetOnCivilDay(candidate, slope, math.Floor(julianDay)+0.5, longitude, latitude, timeZone,
+		math.Round(longitude/15), zenithShift, height, isSunrise, -1, err, inst)
+}
 
+func sunRiseSetEstimate(julianDay, longitude, latitude, timeZone, zenithShift, height float64, isSunrise bool, inst *Instance) (float64, float64, error) {
 	if !isFiniteFloat(julianDay) || !isFiniteFloat(longitude) || !isFiniteFloat(latitude) || !isFiniteFloat(timeZone) || !isFiniteFloat(zenithShift) || !isFiniteFloat(height) {
-		return 0, ErrInvalidObservationInput
+		return math.NaN(), math.NaN(), ErrInvalidObservationInput
 	}
-	civilDayStart := math.Floor(julianDay) + 0.5
 	julianDay = math.Floor(julianDay) + 1.5
 	naturalTimeZone := math.Round(longitude / 15)
 	sunAngle := StandardAltitudeSun(zenithShift, height, latitude)
@@ -303,8 +304,7 @@ func calculateSunRiseSetTime(julianDay, longitude, latitude, timeZone, zenithShi
 
 	// 检查极夜极昼条件
 	if err := checkPolarConditions(solarNoonTime, longitude, latitude, naturalTimeZone, zenithShift, height, isSunrise, inst); err != nil {
-		return sunRiseSetOnCivilDay(math.NaN(), math.NaN(), civilDayStart, longitude, latitude, timeZone,
-			naturalTimeZone, zenithShift, height, isSunrise, -1, err, inst)
+		return math.NaN(), math.NaN(), err
 	}
 
 	// 计算初始估算时间
@@ -312,8 +312,7 @@ func calculateSunRiseSetTime(julianDay, longitude, latitude, timeZone, zenithShi
 
 	// 牛顿-拉夫逊迭代求精确解
 	result, slope := sunRiseSetNewtonRaphsonIteration(initialTime, longitude, latitude, naturalTimeZone, zenithShift, height, timeZone, inst)
-	return sunRiseSetOnCivilDay(result, slope, civilDayStart, longitude, latitude, timeZone,
-		naturalTimeZone, zenithShift, height, isSunrise, -1, nil, inst)
+	return result, slope, nil
 }
 
 func calculateSunRiseSetTimeN(julianDay, longitude, latitude, timeZone, zenithShift, height float64, isSunrise bool, n int, instances ...*Instance) (float64, error) {

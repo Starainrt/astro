@@ -126,6 +126,8 @@ if ok {
 
 `kml.FromGeoJSON(data, options)` works on both library-generated and third-party GeoJSON. `kml.Options` fields include `Name`, `Language` (`"zh"` / `"en"`), `Styles` (override palette by `role` or `"event/role"`), `SkipRoles` (drop heavy layers), `FillContext` (fill neutral context polygons), `NoTimes` (omit time primitives for a static overlay), and `NoLookAt` (omit default `Document/LookAt` camera).
 
+Lunar occultation footprints are grouped by `target_type` and `target_id` for playback. To animate a star's successive frames, give it a stable, unique `StarCoordinate.ID`. If `target_id` is missing, not a string, empty, or whitespace-only, each frame keeps its own `<TimeStamp>` without implying visibility between samples.
+
 ## Map Projections
 
 Eclipse, occultation, and satellite SVG maps share four projections (SVG presentation only; underlying WGS84 geometry is unchanged):

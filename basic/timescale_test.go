@@ -23,8 +23,8 @@ func TestTimeScaleCalendarAnchors(t *testing.T) {
 	if got := JDCalc(1972, 1, 1); got != 2441317.5 {
 		t.Fatalf("JDCalc(1972,1,1)=%v, want 2441317.5", got)
 	}
-	if got := JDCalc(2026, 10, 1); got != timeScaleExactEndJDE {
-		t.Fatalf("JDCalc(2026,10,1)=%v, want %v", got, timeScaleExactEndJDE)
+	if got := JDCalc(2026, 11, 1); got != timeScaleExactEndJDE {
+		t.Fatalf("JDCalc(2026,11,1)=%v, want %v", got, timeScaleExactEndJDE)
 	}
 	if got := deltaTMonthlyJDE[len(deltaTMonthlyJDE)-1]; got != timeScaleExactEndJDE {
 		t.Fatalf("月度表末项=%v, want 精确窗口末端 %v", got, timeScaleExactEndJDE)
@@ -188,14 +188,14 @@ func TestTimeScaleMonthlyDeltaTAnchors(t *testing.T) {
 	if got := DeltaT(JDCalc(2026, 9, 1), true); math.Abs(got-69.1815) > 1e-12 {
 		t.Errorf("2026-09 TT−UT1=%v, want 69.1815", got)
 	}
-	if got := DeltaT(timeScaleExactEndJDE, true); math.Abs(got-69.2065) > 1e-12 {
-		t.Errorf("2026-10 TT−UT1=%v, want 69.2065", got)
+	if got := DeltaT(timeScaleExactEndJDE, true); math.Abs(got-69.2387) > 1e-12 {
+		t.Errorf("2026-11 TT−UT1=%v, want 69.2387", got)
 	}
 	if got := DeltaT(JDCalc(1973, 2, 1), true); math.Abs(got-43.4724) > 1e-12 {
 		t.Errorf("1973-02 TT−UT1=%v, want 43.4724", got)
 	}
-	if got := (UT12TT(timeScaleExactEndJDE) - timeScaleExactEndJDE) * 86400; math.Abs(got-69.2065) > 1e-4 {
-		t.Errorf("2026-10 UT12TT 偏移=%v, want 69.2065", got)
+	if got := (UT12TT(timeScaleExactEndJDE) - timeScaleExactEndJDE) * 86400; math.Abs(got-69.2387) > 1e-4 {
+		t.Errorf("2026-11 UT12TT 偏移=%v, want 69.2387", got)
 	}
 	mid := (deltaTMonthlyJDE[10] + deltaTMonthlyJDE[11]) / 2
 	want := (deltaTMonthlyObserved[10] + deltaTMonthlyObserved[11]) / 2
@@ -245,8 +245,8 @@ func TestTimeScaleMonthlyDeltaTTableHeadAnchored(t *testing.T) {
 // 容限是整个窗口的历史事实：按 1e-3 天全窗扫描，抽样点会漏掉月度 ΔT 表首之前的越界。
 func TestTimeScaleDUT1Identity(t *testing.T) {
 	resetTimeScaleState(t)
-	if got := DUT1Seconds(timeScaleExactEndJDE); math.Abs(got+0.0225) > 1e-12 {
-		t.Errorf("DUT1(2026-10)=%v, want -0.0225", got)
+	if got := DUT1Seconds(timeScaleExactEndJDE); math.Abs(got+0.0547) > 1e-12 {
+		t.Errorf("DUT1(2026-11)=%v, want -0.0547", got)
 	}
 	worst, worstAt := 0.0, 0.0
 	for jd := utcEraStartJDE; jd <= timeScaleExactEndJDE; jd += 1e-3 {
@@ -526,7 +526,7 @@ func TestTimeScaleLeapSecondPolicy(t *testing.T) {
 		if isJd {
 			year = 2026 + (jd-timeScaleExactEndJDE)/365.25
 		}
-		return 69.2065 - 0.2*(year-2026)
+		return 69.2387 - 0.2*(year-2026)
 	})
 	jd := JDCalc(2032, 1, 1)
 	if got := utcToTTOffsetSeconds(jd); math.Abs(got-(base-1)) > 1e-9 {

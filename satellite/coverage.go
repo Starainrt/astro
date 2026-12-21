@@ -48,6 +48,7 @@ type CoverageSweep struct {
 type coverageBoundary struct {
 	vector        [3]float64
 	origin        GeoPoint
+	direct        transitDirectContext
 	threshold     float64
 	positive      bool
 	bearings      []float64
@@ -97,7 +98,7 @@ func (b *coverageBoundary) radial(az float64) (GeoPoint, float64, error) {
 		sign = -1
 	}
 	value := func(distance float64) (GeoPoint, float64) {
-		p := transitDirect(b.origin.Longitude, b.origin.Latitude, az, distance)
+		p := b.direct.direct(az, distance)
 		return p, sign * (coverageAltitude(b.vector, p) - b.threshold)
 	}
 	lo, hi := 0.0, 20000.0
@@ -174,7 +175,7 @@ func (b *coverageBoundary) edge(a, c float64, p, q GeoPoint, depth int) error {
 }
 
 func newCoverageBoundary(vector [3]float64, origin GeoPoint, threshold float64, positive bool) (coverageBoundary, error) {
-	b := coverageBoundary{vector: vector, origin: origin, threshold: threshold, positive: positive, minimumRadius: math.Inf(1)}
+	b := coverageBoundary{vector: vector, origin: origin, direct: newTransitDirectContext(origin.Longitude, origin.Latitude), threshold: threshold, positive: positive, minimumRadius: math.Inf(1)}
 	seeds := make([]GeoPoint, 361)
 	for i := 0; i < 360; i++ {
 		p, r, err := b.radial(float64(i))
